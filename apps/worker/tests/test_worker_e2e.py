@@ -18,6 +18,8 @@ from shiftflow_worker.snapshot import build_snapshot
 from shiftflow_worker.worker import process_one
 
 URL = os.environ.get("TEST_DATABASE_URL")
+# motor conecta com o usuário de privilégio mínimo quando disponível
+WORKER_URL = os.environ.get("TEST_WORKER_DATABASE_URL") or URL
 pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL não definido")
 
 EXAMPLE = Path(__file__).parents[2] / "scheduler" / "examples" / "loja_centro.json"
@@ -101,13 +103,19 @@ def conn():
         yield c
 
 
-def test_full_flow_generate_approve_publish(conn):
+@pytest.fixture
+def wconn():
+    with psycopg.connect(WORKER_URL, autocommit=True) as c:
+        yield c
+
+
+def test_full_flow_generate_approve_publish(conn, wconn):
     s = seed(conn)
     as_user(conn, s["hr_user"])
     gen_id = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
     reset(conn)
 
-    assert process_one(conn, time_limit=20) == str(gen_id)
+    assert process_one(wconn, time_limit=20) == str(gen_id)
 
     status, publishable, snap, solver = conn.execute(
         "select status, publishable, input_snapshot, solver_status from public.schedule_generations where id = %s",
@@ -134,18 +142,18 @@ def test_full_flow_generate_approve_publish(conn):
     assert version == 1
 
 
-def test_second_generation_keeps_published_baseline(conn):
+def test_second_generation_keeps_published_baseline(conn, wconn):
     s = seed(conn)
     as_user(conn, s["hr_user"])
     g1 = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
     reset(conn)
-    process_one(conn, time_limit=20)
+    process_one(wconn, time_limit=20)
     as_user(conn, s["hr_user"])
     conn.execute("select public.approve_generation(%s)", (g1,))
     conn.execute("select public.publish_generation(%s)", (g1,))
     g2 = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
     reset(conn)
-    process_one(conn, time_limit=20)
+    process_one(wconn, time_limit=20)
 
     snap = conn.execute("select input_snapshot from public.schedule_generations where id = %s", (g2,)).fetchone()[0]
     assert len(snap["baseline"]) == 10 * 28
@@ -157,12 +165,12 @@ def test_second_generation_keeps_published_baseline(conn):
     assert changed == 0, "sem mudança nos dados, a nova geração deve repetir a publicada"
 
 
-def test_infeasible_generation_is_done_but_not_publishable(conn):
+def test_infeasible_generation_is_done_but_not_publishable(conn, wconn):
     s = seed(conn, coverage_scale=3)  # exige o triplo de gente
     as_user(conn, s["hr_user"])
     gen_id = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
     reset(conn)
-    process_one(conn, time_limit=20)
+    process_one(wconn, time_limit=20)
 
     status, publishable, solver = conn.execute(
         "select status, publishable, solver_status from public.schedule_generations where id = %s",
@@ -179,14 +187,25 @@ def test_infeasible_generation_is_done_but_not_publishable(conn):
     reset(conn)
 
 
-def test_snapshot_is_frozen(conn):
+def test_snapshot_is_frozen(conn, wconn):
     s = seed(conn)
     snap1 = build_snapshot(conn, str(s["period"]))
     as_user(conn, s["hr_user"])
     g = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
     reset(conn)
-    process_one(conn, time_limit=20)
+    process_one(wconn, time_limit=20)
     # mudança posterior no cadastro não altera a geração já feita
     conn.execute("update public.employees set full_name = 'Nome Novo' where tenant_id = %s", (s["tenant"],))
     stored = conn.execute("select input_snapshot from public.schedule_generations where id = %s", (g,)).fetchone()[0]
     assert {e["name"] for e in stored["employees"]} == {e["name"] for e in snap1["employees"]}
+
+
+def test_worker_role_cannot_touch_people_data(wconn):
+    if WORKER_URL == URL:
+        pytest.skip("sem usuário de motor separado")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        wconn.execute("update public.employees set full_name = 'x'")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        wconn.execute("select * from public.audit_logs")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        wconn.execute("delete from public.schedule_assignments")

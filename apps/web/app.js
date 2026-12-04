@@ -1,5 +1,7 @@
 (() => {
 "use strict";
+// impede que o app seja aberto dentro de outro site (clickjacking)
+if (window.top !== window.self) { document.body.textContent = "Abra o ShiftFlow diretamente em gabiottoni.github.io/shiftflow"; return; }
 const C = window.SHIFTFLOW_CONFIG;
 const sb = window.supabase.createClient(C.supabaseUrl, C.supabaseKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
@@ -45,6 +47,8 @@ function errMsg(e) {
   if (/employees_tenant_id_employee_code_key/.test(m)) return "Essa matrícula já está em uso.";
   if (/job_positions_tenant_id_code_key/.test(m)) return "Já existe uma função com esse nome.";
   if (/violates foreign key/.test(m)) return "Não dá para apagar: existem registros ligados a este item.";
+  if (/_len"|_len\b|rule_params_valid|cov_max_staff|abs_span|check constraint/.test(m)) return "Algum valor está fora do permitido (texto longo demais ou número inválido).";
+  if (/row-level security|permission denied|42501/i.test(m)) return "Você não tem permissão para fazer isso.";
   return m;
 }
 
@@ -550,7 +554,7 @@ async function renderRules() {
     <div class="panel"><b>Importante:</b> as regras padrão do piloto seguem a EC 141/2026 e o Decreto 13.173/2026, mas precisam ser revisadas pela assessoria jurídica da empresa, principalmente se houver convenção coletiva (CCT/ACT) do setor.</div>
   </div></section>
   <section class="sec"><div class="wrap"><table class="list"><thead><tr><th>Regra</th><th>Valor</th><th>Vigência</th><th>Fonte</th></tr></thead><tbody>
-    ${rules.map((r) => `<tr><td data-l="Regra"><b>${L[r.rule_type][0]}</b></td><td data-l="Valor" class="num">${L[r.rule_type][1](r.params)}</td><td data-l="Vigência" class="num">${r.effective_from <= "2000-01-01" ? "desde sempre" : "a partir de " + br(r.effective_from)}${r.effective_to ? " até " + br(r.effective_to) : ""}</td><td data-l="Fonte" class="small">${esc(r.source_ref || "")}</td></tr>`).join("")}
+    ${rules.map((r) => `<tr><td data-l="Regra"><b>${L[r.rule_type][0]}</b></td><td data-l="Valor" class="num">${esc(L[r.rule_type][1](r.params))}</td><td data-l="Vigência" class="num">${r.effective_from <= "2000-01-01" ? "desde sempre" : "a partir de " + br(r.effective_from)}${r.effective_to ? " até " + br(r.effective_to) : ""}</td><td data-l="Fonte" class="small">${esc(r.source_ref || "")}</td></tr>`).join("")}
   </tbody></table></div></section>`);
 }
 

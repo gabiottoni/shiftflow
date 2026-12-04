@@ -15,4 +15,4 @@ services:
       - key: SOLVER_TIME_LIMIT
         value: "60"
       - key: DATABASE_URL
-        sync: false   # cole a connection string do Supabase (Session pooler)
+        sync: false   # Session pooler do Supabase com o usuário shiftflow_worker (nunca o postgres)
