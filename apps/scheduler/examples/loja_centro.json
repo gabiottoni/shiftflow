@@ -1,0 +1,1172 @@
+{
+  "establishment_id": "loja-centro",
+  "period_start": "2026-12-14",
+  "period_end": "2027-01-10",
+  "week_start": 0,
+  "employees": [
+    {
+      "id": "e01",
+      "name": "Ana Souza",
+      "position_id": "caixa",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2025-03-01",
+      "absences": [
+        {
+          "start": "2026-12-28",
+          "end": "2027-01-03",
+          "type": "VACATION"
+        }
+      ]
+    },
+    {
+      "id": "e02",
+      "name": "Bruno Lima",
+      "position_id": "caixa",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2025-03-01",
+      "preferences": {
+        "rest_weekdays": [
+          6
+        ],
+        "weight": 10
+      }
+    },
+    {
+      "id": "e03",
+      "name": "Carla Dias",
+      "position_id": "caixa",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2025-03-01",
+      "preferences": {
+        "rest_dates": [
+          "2026-12-24",
+          "2026-12-31"
+        ],
+        "weight": 15
+      }
+    },
+    {
+      "id": "e04",
+      "name": "Diego Alves",
+      "position_id": "caixa",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2025-03-01"
+    },
+    {
+      "id": "e05",
+      "name": "Elisa Rocha",
+      "position_id": "repositor",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2025-03-01"
+    },
+    {
+      "id": "e06",
+      "name": "Fábio Nunes",
+      "position_id": "repositor",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2025-03-01"
+    },
+    {
+      "id": "e07",
+      "name": "Gabi Torres",
+      "position_id": "repositor",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2025-03-01"
+    },
+    {
+      "id": "e08",
+      "name": "Hugo Pires",
+      "position_id": "fiscal",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2025-03-01"
+    },
+    {
+      "id": "e09",
+      "name": "Íris Melo",
+      "position_id": "fiscal",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2025-03-01"
+    },
+    {
+      "id": "e10",
+      "name": "João Prado",
+      "position_id": "caixa",
+      "daily_hours": 8,
+      "work_days_per_week": 5,
+      "contract_start": "2026-12-21"
+    }
+  ],
+  "coverage": [
+    {
+      "position_id": "caixa",
+      "min": 2
+    },
+    {
+      "position_id": "caixa",
+      "min": 3,
+      "weekdays": [
+        4,
+        5
+      ]
+    },
+    {
+      "position_id": "repositor",
+      "min": 1
+    },
+    {
+      "position_id": "repositor",
+      "min": 2,
+      "weekdays": [
+        0
+      ]
+    },
+    {
+      "position_id": "fiscal",
+      "min": 1
+    },
+    {
+      "position_id": "fiscal",
+      "max": 1,
+      "weekdays": [
+        6
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "id": "dsr-l605",
+      "rule_type": "MIN_REST_DAYS_PER_WEEK",
+      "params": {
+        "days": 1
+      },
+      "effective_from": "2000-01-01",
+      "effective_to": "2026-12-15",
+      "source": "Lei 605/1949 (regra anterior) — validar"
+    },
+    {
+      "id": "dsr-ec141",
+      "rule_type": "MIN_REST_DAYS_PER_WEEK",
+      "params": {
+        "days": 2
+      },
+      "effective_from": "2026-12-16",
+      "source": "EC 141/2026 + Decreto 13.173/2026 — validar"
+    },
+    {
+      "id": "hsem-44",
+      "rule_type": "MAX_WEEKLY_HOURS",
+      "params": {
+        "hours": 44
+      },
+      "effective_from": "1988-10-05",
+      "effective_to": "2026-12-15",
+      "source": "CF art. 7º, XIII (redação anterior)"
+    },
+    {
+      "id": "hsem-42",
+      "rule_type": "MAX_WEEKLY_HOURS",
+      "params": {
+        "hours": 42
+      },
+      "effective_from": "2026-12-16",
+      "effective_to": "2027-12-15",
+      "source": "EC 141/2026 — etapa intermediária — validar"
+    },
+    {
+      "id": "hsem-40",
+      "rule_type": "MAX_WEEKLY_HOURS",
+      "params": {
+        "hours": 40
+      },
+      "effective_from": "2027-12-16",
+      "source": "EC 141/2026 — etapa final — validar"
+    },
+    {
+      "id": "hdia-8",
+      "rule_type": "MAX_DAILY_HOURS",
+      "params": {
+        "hours": 8
+      },
+      "effective_from": "1988-10-05",
+      "source": "CF art. 7º, XIII — salvo norma coletiva — validar"
+    },
+    {
+      "id": "consec-6",
+      "rule_type": "MAX_CONSECUTIVE_WORK_DAYS",
+      "params": {
+        "days": 6
+      },
+      "effective_from": "2000-01-01",
+      "source": "OJ 410 SDI-1 TST — validar"
+    },
+    {
+      "id": "dom-3",
+      "rule_type": "SUNDAY_REST_FREQUENCY",
+      "params": {
+        "every_n_sundays": 3
+      },
+      "effective_from": "2000-01-01",
+      "scope": {
+        "establishment_id": "loja-centro"
+      },
+      "source": "Lei 10.101/2000, art. 6º, par. único (comércio) — validar"
+    }
+  ],
+  "history": [
+    {
+      "employee_id": "e01",
+      "date": "2026-11-23",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-11-24",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-11-25",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-11-26",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-11-27",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-11-28",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-11-29",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-11-30",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-01",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-02",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-03",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-04",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-05",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-06",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-07",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-08",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-09",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-10",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-11",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-12",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e01",
+      "date": "2026-12-13",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-11-23",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-11-24",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-11-25",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-11-26",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-11-27",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-11-28",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-11-29",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-11-30",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-01",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-02",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-03",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-04",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-05",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-06",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-07",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-08",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-09",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-10",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-11",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-12",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e02",
+      "date": "2026-12-13",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-11-23",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-11-24",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-11-25",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-11-26",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-11-27",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-11-28",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-11-29",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-11-30",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-01",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-02",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-03",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-04",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-05",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-06",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-07",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-08",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-09",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-10",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-11",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-12",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e03",
+      "date": "2026-12-13",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-11-23",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-11-24",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-11-25",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-11-26",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-11-27",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-11-28",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-11-29",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-11-30",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-01",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-02",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-03",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-04",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-05",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-06",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-07",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-08",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-09",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-10",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-11",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-12",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e04",
+      "date": "2026-12-13",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-11-23",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-11-24",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-11-25",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-11-26",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-11-27",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-11-28",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-11-29",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-11-30",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-01",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-02",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-03",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-04",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-05",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-06",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-07",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-08",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-09",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-10",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-11",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-12",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e05",
+      "date": "2026-12-13",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-11-23",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-11-24",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-11-25",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-11-26",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-11-27",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-11-28",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-11-29",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-11-30",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-01",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-02",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-03",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-04",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-05",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-06",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-07",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-08",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-09",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-10",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-11",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-12",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e06",
+      "date": "2026-12-13",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-11-23",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-11-24",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-11-25",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-11-26",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-11-27",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-11-28",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-11-29",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-11-30",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-01",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-02",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-03",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-04",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-05",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-06",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-07",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-08",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-09",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-10",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-11",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-12",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e07",
+      "date": "2026-12-13",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-11-23",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-11-24",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-11-25",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-11-26",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-11-27",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-11-28",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-11-29",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-11-30",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-01",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-02",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-03",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-04",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-05",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-06",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-07",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-08",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-09",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-10",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-11",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-12",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e08",
+      "date": "2026-12-13",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-11-23",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-11-24",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-11-25",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-11-26",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-11-27",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-11-28",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-11-29",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-11-30",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-01",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-02",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-03",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-04",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-05",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-06",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-07",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-08",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-09",
+      "type": "REST"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-10",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-11",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-12",
+      "type": "WORK"
+    },
+    {
+      "employee_id": "e09",
+      "date": "2026-12-13",
+      "type": "WORK"
+    }
+  ],
+  "time_limit_seconds": 20
+}

@@ -1,0 +1,18 @@
+# Render Blueprint: motor de escalas (plano grátis).
+# No Render: New > Blueprint > escolha o repositório shiftflow.
+services:
+  - type: web
+    name: shiftflow-motor
+    runtime: python
+    plan: free
+    region: virginia
+    buildCommand: pip install -r apps/worker/requirements.txt
+    startCommand: cd apps/worker && PYTHONPATH=.:../scheduler python -m shiftflow_worker.server
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: SOLVER_TIME_LIMIT
+        value: "60"
+      - key: DATABASE_URL
+        sync: false   # cole a connection string do Supabase (Session pooler)

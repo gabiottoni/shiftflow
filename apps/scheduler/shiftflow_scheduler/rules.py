@@ -1,0 +1,133 @@
+"""Resolução de regras por vigência e escopo, e utilitários de calendário.
+
+Usado tanto pelo solver quanto pelo validador. Mantido pequeno e sem
+dependência do OR-Tools para poder ser testado isoladamente.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Iterable
+
+from .models import DayType, Employee, RuleType, RuleVersion, ScheduleInput
+
+STRICTEST_IS_MAX = {RuleType.MIN_REST_DAYS_PER_WEEK}
+PARAM_KEY = {
+    RuleType.MIN_REST_DAYS_PER_WEEK: "days",
+    RuleType.MAX_CONSECUTIVE_WORK_DAYS: "days",
+    RuleType.SUNDAY_REST_FREQUENCY: "every_n_sundays",
+    RuleType.MAX_WEEKLY_HOURS: "hours",
+    RuleType.MAX_DAILY_HOURS: "hours",
+}
+
+
+def resolve(inp: ScheduleInput, rule_type: RuleType, d: date, emp: Employee) -> RuleVersion | None:
+    """Regra vigente em `d` para o funcionário. Escopo mais específico vence;
+    empate é desfeito pela vigência mais recente."""
+    best: RuleVersion | None = None
+    for r in inp.rules:
+        if r.rule_type != rule_type or not r.is_effective(d):
+            continue
+        s = r.scope
+        if s.employee_id and s.employee_id != emp.id:
+            continue
+        if s.position_id and s.position_id != emp.position_id:
+            continue
+        if s.establishment_id and s.establishment_id != inp.establishment_id:
+            continue
+        if best is None or (s.specificity(), r.effective_from, r.id) > (
+            best.scope.specificity(),
+            best.effective_from,
+            best.id,
+        ):
+            best = r
+    return best
+
+
+def strictest(
+    inp: ScheduleInput, rule_type: RuleType, days: Iterable[date], emp: Employee
+) -> tuple[float | int | None, RuleVersion | None]:
+    """Valor mais restritivo entre as regras vigentes nos dias informados.
+
+    Usado em semanas que atravessam uma mudança de vigência (ex.: 44h -> 42h em
+    16/12/2026): aplica-se o limite mais protetivo à semana inteira.
+    """
+    key = PARAM_KEY[rule_type]
+    chosen: tuple[float | int, RuleVersion] | None = None
+    for d in days:
+        r = resolve(inp, rule_type, d, emp)
+        if r is None:
+            continue
+        v = r.params[key]
+        if chosen is None:
+            chosen = (v, r)
+        elif rule_type in STRICTEST_IS_MAX and v > chosen[0]:
+            chosen = (v, r)
+        elif rule_type not in STRICTEST_IS_MAX and v < chosen[0]:
+            chosen = (v, r)
+    return (chosen[0], chosen[1]) if chosen else (None, None)
+
+
+def week_start_of(d: date, week_start: int) -> date:
+    return d - timedelta(days=(d.weekday() - week_start) % 7)
+
+
+def weeks_touching(inp: ScheduleInput) -> list[list[date]]:
+    """Semanas civis (7 dias) que têm pelo menos um dia no período."""
+    first = week_start_of(inp.period_start, inp.week_start)
+    weeks = []
+    cur = first
+    while cur <= inp.period_end:
+        weeks.append([cur + timedelta(days=i) for i in range(7)])
+        cur += timedelta(days=7)
+    return weeks
+
+
+def lookback_days(inp: ScheduleInput) -> int:
+    """Quantos dias de histórico antes do período são relevantes para as regras."""
+    n = 7
+    for r in inp.rules:
+        if r.rule_type == RuleType.MAX_CONSECUTIVE_WORK_DAYS:
+            n = max(n, int(r.params["days"]))
+        elif r.rule_type == RuleType.SUNDAY_REST_FREQUENCY:
+            n = max(n, 7 * int(r.params["every_n_sundays"]))
+    return n
+
+
+def fixed_state(inp: ScheduleInput, emp: Employee, d: date) -> DayType | None:
+    """Estado já determinado de um dia (contrato, ausência, histórico).
+
+    Retorna None quando o dia está livre para o solver (dentro do período)
+    ou é desconhecido (fora do período e sem histórico).
+    """
+    if emp.contract_start and d < emp.contract_start:
+        return DayType.OFF_CONTRACT
+    if emp.contract_end and d > emp.contract_end:
+        return DayType.OFF_CONTRACT
+    for a in emp.absences:
+        if a.start <= d <= a.end:
+            return DayType.ABSENCE
+    return None
+
+
+def absence_type_on(emp: Employee, d: date) -> str | None:
+    for a in emp.absences:
+        if a.start <= d <= a.end:
+            return a.type
+    return None
+
+
+def history_index(inp: ScheduleInput) -> dict[tuple[str, date], DayType]:
+    return {(h.employee_id, h.date): h.type for h in inp.history}
+
+
+def coverage_bounds(inp: ScheduleInput, position_id: str, d: date) -> tuple[int, int | None]:
+    """Mínimo e máximo exigidos para uma função num dia (o mais restritivo)."""
+    lo, hi = 0, None
+    for c in inp.coverage:
+        if c.position_id != position_id or not c.applies_to(d):
+            continue
+        lo = max(lo, c.min)
+        if c.max is not None:
+            hi = c.max if hi is None else min(hi, c.max)
+    return lo, hi

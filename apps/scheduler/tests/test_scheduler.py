@@ -1,0 +1,309 @@
+"""Testes do motor e do validador. IDs entre colchetes referem os critérios
+de aceite da especificação (seção 12)."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+from shiftflow_scheduler import ScheduleInput, generate, validate
+from shiftflow_scheduler.models import Absence, Assignment, DayType, SolveStatus
+
+EXAMPLE = Path(__file__).parents[1] / "examples" / "loja_centro.json"
+
+BASE_RULES = [
+    {"id": "dsr2", "rule_type": "MIN_REST_DAYS_PER_WEEK", "params": {"days": 2}, "effective_from": "2026-01-01"},
+    {"id": "h42", "rule_type": "MAX_WEEKLY_HOURS", "params": {"hours": 42}, "effective_from": "2026-01-01"},
+    {"id": "d8", "rule_type": "MAX_DAILY_HOURS", "params": {"hours": 8}, "effective_from": "2026-01-01"},
+    {"id": "c6", "rule_type": "MAX_CONSECUTIVE_WORK_DAYS", "params": {"days": 6}, "effective_from": "2026-01-01"},
+    {"id": "dom3", "rule_type": "SUNDAY_REST_FREQUENCY", "params": {"every_n_sundays": 3},
+     "effective_from": "2026-01-01"},
+]
+
+
+def make_input(n_emps=4, start="2027-02-01", weeks=2, coverage=None, rules=None, **extra) -> ScheduleInput:
+    s = date.fromisoformat(start)
+    data = {
+        "establishment_id": "est1",
+        "period_start": s.isoformat(),
+        "period_end": (s + timedelta(days=7 * weeks - 1)).isoformat(),
+        "employees": [{"id": f"e{i}", "name": f"Pessoa {i}", "position_id": "caixa"} for i in range(n_emps)],
+        "coverage": coverage if coverage is not None else [{"position_id": "caixa", "min": 2}],
+        "rules": rules if rules is not None else BASE_RULES,
+        "time_limit_seconds": 10,
+    }
+    data.update(extra)
+    return ScheduleInput.model_validate(data)
+
+
+def errors(issues):
+    return [i for i in issues if i.severity == "ERROR"]
+
+
+def grid(result):
+    return {(a.employee_id, a.date): a.type for a in result.assignments}
+
+
+# ---------------------------------------------------------------- geração
+
+
+def test_example_store_is_publishable():  # [SCH-001] [SCH-002]
+    inp = ScheduleInput.model_validate_json(EXAMPLE.read_text(encoding="utf-8"))
+    res = generate(inp)
+    assert res.status in (SolveStatus.OPTIMAL, SolveStatus.FEASIBLE)
+    assert res.publishable
+    assert errors(validate(inp, res.assignments)) == []
+
+
+def test_every_employee_has_one_assignment_per_day():
+    inp = make_input()
+    res = generate(inp)
+    assert len(res.assignments) == len(inp.employees) * len(inp.period_days())
+    assert len({(a.employee_id, a.date) for a in res.assignments}) == len(res.assignments)
+
+
+def test_two_rests_per_week():
+    inp = make_input(weeks=3)
+    res = generate(inp)
+    g = grid(res)
+    for e in inp.employees:
+        for w in range(3):
+            week = [inp.period_start + timedelta(days=7 * w + i) for i in range(7)]
+            assert sum(g[(e.id, d)] == DayType.REST for d in week) >= 2
+
+
+def test_weekly_hours_limit_reduces_work_days():
+    # 9h/dia × 5 = 45h > 42h: o motor deve limitar a 4 dias (36h) e avisar
+    inp = make_input(rules=[r for r in BASE_RULES if r["id"] != "d8"],
+                     coverage=[{"position_id": "caixa", "min": 1}])
+    for e in inp.employees:
+        e.daily_hours = 9
+    res = generate(inp)
+    assert res.publishable
+    assert any(i.code == "CONTRACT_WEEKLY_HOURS" for i in res.issues)
+    g = grid(res)
+    for e in inp.employees:
+        week = inp.period_days()[:7]
+        assert sum(g[(e.id, d)] == DayType.WORK for d in week) <= 4
+
+
+def test_daily_hours_above_limit_blocks_publication():
+    # caso da etapa de 42h: 8h24/dia em 5 dias exige norma coletiva
+    inp = make_input()
+    inp.employees[0].daily_hours = 8.4
+    res = generate(inp)
+    assert not res.publishable
+    assert any(i.code == "CONTRACT_DAILY_HOURS" for i in res.issues)
+
+
+def test_rule_transition_uses_strictest_in_week():  # 44h -> 42h no meio da semana
+    rules = [
+        {"id": "dsr1", "rule_type": "MIN_REST_DAYS_PER_WEEK", "params": {"days": 1},
+         "effective_from": "2026-01-01", "effective_to": "2026-12-15"},
+        {"id": "dsr2", "rule_type": "MIN_REST_DAYS_PER_WEEK", "params": {"days": 2},
+         "effective_from": "2026-12-16"},
+    ]
+    inp = make_input(start="2026-12-14", weeks=1, rules=rules, coverage=[])
+    res = generate(inp)
+    g = grid(res)
+    for e in inp.employees:
+        assert sum(g[(e.id, d)] == DayType.REST for d in inp.period_days()) >= 2
+
+
+def test_rule_scope_employee_overrides_establishment():
+    rules = BASE_RULES + [{"id": "dsr3-e0", "rule_type": "MIN_REST_DAYS_PER_WEEK", "params": {"days": 3},
+                           "effective_from": "2026-01-01", "scope": {"employee_id": "e0"}}]
+    inp = make_input(rules=rules, coverage=[{"position_id": "caixa", "min": 1}])
+    res = generate(inp)
+    g = grid(res)
+    week = inp.period_days()[:7]
+    assert sum(g[("e0", d)] == DayType.REST for d in week) >= 3
+
+
+def test_coverage_min_per_day_and_weekday():  # [SCH-003] [SCH-004]
+    cov = [{"position_id": "caixa", "min": 2}, {"position_id": "caixa", "min": 3, "weekdays": [5]}]
+    inp = make_input(n_emps=5, coverage=cov)
+    res = generate(inp)
+    g = grid(res)
+    for d in inp.period_days():
+        n = sum(g[(e.id, d)] == DayType.WORK for e in inp.employees)
+        assert n >= (3 if d.weekday() == 5 else 2)
+
+
+def test_coverage_max_is_respected():
+    inp = make_input(n_emps=5, coverage=[{"position_id": "caixa", "min": 1, "max": 3}])
+    res = generate(inp)
+    g = grid(res)
+    for d in inp.period_days():
+        assert sum(g[(e.id, d)] == DayType.WORK for e in inp.employees) <= 3
+
+
+def test_absence_is_never_work():  # [SCH-006]
+    inp = make_input(n_emps=5)
+    inp.employees[0].absences = [Absence(start=date(2027, 2, 3), end=date(2027, 2, 9), type="VACATION")]
+    res = generate(inp)
+    for a in res.assignments:
+        if a.employee_id == "e0" and date(2027, 2, 3) <= a.date <= date(2027, 2, 9):
+            assert a.type == DayType.ABSENCE
+            assert a.absence_type == "VACATION"
+
+
+def test_off_contract_days_are_not_scheduled():
+    inp = make_input(n_emps=5)
+    inp.employees[0].contract_start = date(2027, 2, 8)
+    res = generate(inp)
+    g = grid(res)
+    assert all(g[("e0", d)] == DayType.OFF_CONTRACT for d in inp.period_days()[:7])
+
+
+def test_infeasible_reports_coverage_gap():  # [SCH-007]
+    # 2 pessoas, 2 folgas/semana cada, mas exigência de 2 pessoas todos os dias
+    inp = make_input(n_emps=2, coverage=[{"position_id": "caixa", "min": 2}])
+    res = generate(inp)
+    assert res.status == SolveStatus.INFEASIBLE
+    assert not res.publishable
+    gaps = [i for i in res.issues if i.code == "COVERAGE_GAP_UNDER"]
+    assert gaps, "deve explicar onde falta cobertura"
+    assert all(i.position_id == "caixa" for i in gaps)
+
+
+def test_impossible_coverage_detected_before_solving():
+    inp = make_input(n_emps=2, coverage=[{"position_id": "caixa", "min": 3}])
+    res = generate(inp)
+    assert res.status == SolveStatus.INFEASIBLE
+    assert any(i.code == "COVERAGE_IMPOSSIBLE" for i in res.issues)
+
+
+def test_unmet_preference_is_warning_not_error():  # [SCH-008]
+    # todos preferem folgar sábado, mas a loja precisa de 3 de 4 no sábado
+    cov = [{"position_id": "caixa", "min": 1}, {"position_id": "caixa", "min": 3, "weekdays": [5]}]
+    inp = make_input(n_emps=4, coverage=cov)
+    for e in inp.employees:
+        e.preferences.rest_weekdays = [5]
+    res = generate(inp)
+    assert res.publishable
+    prefs = [i for i in res.issues if i.code == "PREFERENCE_UNMET"]
+    assert prefs and all(i.severity == "WARNING" for i in prefs)
+
+
+def test_preference_honored_when_possible():
+    inp = make_input(n_emps=5)
+    inp.employees[0].preferences.rest_weekdays = [6]
+    res = generate(inp)
+    g = grid(res)
+    assert all(g[("e0", d)] == DayType.REST for d in inp.period_days() if d.weekday() == 6)
+
+
+def test_history_consecutive_days_carry_over():  # [SCH-001] período não reinicia contagem
+    # e0 trabalhou 6 dias seguidos antes do período: o 1º dia precisa ser folga
+    start = date(2027, 2, 1)
+    hist = [{"employee_id": "e0", "date": (start - timedelta(days=i)).isoformat(), "type": "WORK"}
+            for i in range(1, 7)]
+    hist.append({"employee_id": "e0", "date": (start - timedelta(days=7)).isoformat(), "type": "REST"})
+    inp = make_input(n_emps=5, history=hist)
+    res = generate(inp)
+    assert grid(res)[("e0", start)] == DayType.REST
+
+
+def test_history_sunday_rotation_carry_over():
+    # e0 trabalhou os 2 domingos anteriores: o 1º domingo do período precisa ser folga
+    start = date(2027, 2, 1)
+    hist = []
+    for i in range(1, 22):
+        d = start - timedelta(days=i)
+        hist.append({"employee_id": "e0", "date": d.isoformat(),
+                     "type": "WORK" if d.weekday() in (6, 0, 1, 2) else "REST"})
+    inp = make_input(n_emps=5, history=hist)
+    res = generate(inp)
+    assert grid(res)[("e0", date(2027, 2, 7))] == DayType.REST
+
+
+def test_sunday_rest_at_least_once_every_three():
+    inp = make_input(n_emps=4, weeks=6, coverage=[{"position_id": "caixa", "min": 2}])
+    res = generate(inp)
+    g = grid(res)
+    sundays = [d for d in inp.period_days() if d.weekday() == 6]
+    for e in inp.employees:
+        for i in range(len(sundays) - 2):
+            assert any(g[(e.id, s)] != DayType.WORK for s in sundays[i:i + 3])
+
+
+def test_missing_history_is_flagged_as_info():
+    inp = make_input()
+    res = generate(inp)
+    info = [i for i in res.issues if i.code == "MISSING_HISTORY"]
+    assert info and all(i.severity == "INFO" for i in info)
+
+
+def test_stability_keeps_baseline_when_possible():
+    inp = make_input(n_emps=5)
+    first = generate(inp)
+    baseline = [{"employee_id": a.employee_id, "date": a.date.isoformat(), "type": a.type.value}
+                for a in first.assignments]
+    inp2 = make_input(n_emps=5, baseline=baseline)
+    second = generate(inp2)
+    changed = sum(1 for a, b in zip(first.assignments, second.assignments) if a.type != b.type)
+    assert changed == 0
+
+
+# ---------------------------------------------------------------- validador independente
+
+
+def _all(inp, t=DayType.WORK):
+    return [Assignment(employee_id=e.id, date=d, type=t) for e in inp.employees for d in inp.period_days()]
+
+
+def test_validator_catches_hand_edited_violations():
+    inp = make_input(n_emps=2, coverage=[{"position_id": "caixa", "min": 1}])
+    issues = validate(inp, _all(inp, DayType.WORK))
+    codes = {i.code for i in errors(issues)}
+    assert {"MIN_REST_PER_WEEK", "MAX_CONSECUTIVE_WORK_DAYS", "MAX_WEEKLY_HOURS"} <= codes
+
+
+def test_validator_catches_missing_and_duplicate():
+    inp = make_input(n_emps=2)
+    a = _all(inp, DayType.REST)
+    a.append(a[0])       # duplicado
+    a = a[2:]            # remove dias
+    codes = {i.code for i in errors(validate(inp, a))}
+    assert "MISSING_ASSIGNMENT" in codes
+    assert "COVERAGE_BELOW_MIN" in codes
+
+
+def test_validator_catches_work_during_absence():  # [SCH-006] edição manual
+    inp = make_input(n_emps=3, coverage=[])
+    inp.employees[0].absences = [Absence(start=date(2027, 2, 2), end=date(2027, 2, 2))]
+    a = [x if not (x.employee_id == "e0" and x.date == date(2027, 2, 2)) else
+         Assignment(employee_id="e0", date=x.date, type=DayType.WORK) for x in generate(inp).assignments]
+    assert "ABSENCE_CONFLICT" in {i.code for i in errors(validate(inp, a))}
+
+
+def test_validator_catches_sunday_violation():
+    inp = make_input(n_emps=1, weeks=3, coverage=[])
+    a = []
+    for d in inp.period_days():
+        t = DayType.WORK if d.weekday() in (6, 0, 1, 2, 3) else DayType.REST
+        a.append(Assignment(employee_id="e0", date=d, type=t))
+    assert "SUNDAY_REST_FREQUENCY" in {i.code for i in errors(validate(inp, a))}
+
+
+# ---------------------------------------------------------------- entrada
+
+
+def test_invalid_rule_params_rejected():
+    with pytest.raises(ValueError):
+        make_input(rules=[{"id": "x", "rule_type": "MAX_WEEKLY_HOURS", "params": {},
+                           "effective_from": "2026-01-01"}])
+
+
+def test_history_inside_period_rejected():
+    with pytest.raises(ValueError):
+        make_input(history=[{"employee_id": "e0", "date": "2027-02-02", "type": "WORK"}])
+
+
+def test_result_is_json_serializable():
+    res = generate(make_input())
+    json.loads(res.model_dump_json())

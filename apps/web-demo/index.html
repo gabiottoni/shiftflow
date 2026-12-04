@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShiftFlow Escala Demo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a real HR tool, calm and exact
+   IDEA the printed escala sheet pinned in a store back room, made live
+   PICTURE the people × days grid itself, folgas as solid teal blocks
+   COLOUR pale pink header field, ink, teal for folga, claret for problems
+   TYPE Libre Franklin 800 display + Libre Franklin text
+   LAYOUT title band with status and actions; grid full width; issues | rules below; phone: one week at a time */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#16110f);--band:light-dark(#ffe3dc,#2a1c18);--ink:light-dark(#1a1817,#f3ece8);--mute:light-dark(#6b625e,#b3a8a2);--line:light-dark(#e6dcd8,#3a2e2a);--work:light-dark(#f4efed,#241c19);--teal:light-dark(#0d7680,#2fb3bd);--claret:light-dark(#990f3d,#ff6b8f);--sun:light-dark(#fff4f1,#21171a);--panel:light-dark(#fbf8f7,#1d1613)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Libre Franklin",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-weight:800;letter-spacing:-.02em;line-height:1.05;margin:0}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,.cell:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px max(4vw,16px);border-bottom:1px solid var(--line)}
+.brand{font-weight:800;font-size:18px;letter-spacing:-.02em}
+.brand b{color:var(--teal)}
+.sample{font-size:13px;color:var(--mute)}
+.head{background:var(--band)}
+.head .wrap{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:24px 40px;align-items:end}
+h1{font-size:clamp(32px,4.4vw,48px);text-wrap:balance}
+.sub{margin:10px 0 0;color:var(--mute)}
+.status{display:inline-flex;align-items:center;gap:8px;margin-top:14px;padding:6px 12px;border-radius:999px;background:var(--bg);font-weight:600;font-size:15px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--teal)}
+.status.bad .dot{background:var(--claret)}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.fig b{display:block;font-size:clamp(26px,3vw,36px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.fig span{font-size:13px;color:var(--mute)}
+.fig.err b{color:var(--claret)}
+.acts{grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap}
+.btn{min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--ink);background:transparent;font-weight:600}
+.btn.pri{background:var(--ink);color:var(--bg)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+@media(max-width:760px){.head .wrap{grid-template-columns:minmax(0,1fr)}.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<div class="top">
+  <div class="brand">Shift<b>Flow</b></div>
+  <div class="sample">Dados de exemplo: loja fictícia na mudança do 6x1 para o 5x2</div>
+</div>
+<header class="head band">
+  <div class="wrap">
+    <div>
+      <h1>Escala de folgas · Loja Centro</h1>
+      <p class="sub">14/12/2026 a 10/01/2027 · 4 semanas · gerada pelo motor shiftflow-folgas/0.1.0</p>
+      <div class="status" id="status"><span class="dot"></span><span id="statusTxt"></span></div>
+    </div>
+    <div class="figs">
+      <div class="fig"><b id="fPeople">10</b><span>pessoas</span></div>
+      <div class="fig"><b id="fRest"></b><span>folgas no período</span></div>
+      <div class="fig" id="fErrBox"><b id="fErr"></b><span>erros</span></div>
+      <div class="fig"><b id="fWarn"></b><span>avisos</span></div>
+    </div>
+    <div class="acts">
+      <button class="btn pri" id="approve">Aprovar</button>
+      <button class="btn" id="publish">Publicar</button>
+      <button class="btn" id="undo">Desfazer</button>
+      <button class="btn" id="reset">Voltar ao gerado</button>
+    </div>
+  </div>
+</header>
+
+<style>
+.ctrl{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tab{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--bg);font-size:15px}
+.tab[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--mute)}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:5px}
+table.grid{border-collapse:separate;border-spacing:2px;width:100%}
+.grid th{font-size:13px;font-weight:500;color:var(--mute);padding:2px 0;text-align:center;white-space:nowrap}
+.grid th.nm,.grid td.nm{text-align:left;padding-right:10px;white-space:nowrap;position:sticky;left:0;background:var(--bg);z-index:1}
+.grid td.nm small{display:block;font-size:13px;color:var(--mute);line-height:1.2}
+.grid th.sun{color:var(--claret);font-weight:600}
+.grid th.cut{box-shadow:inset 2px 0 var(--teal)}
+.cell{width:100%;height:36px;min-width:24px;border:0;border-radius:4px;background:var(--work);font-size:13px;font-weight:600;color:var(--mute);padding:0}
+.cell.F{background:var(--teal);color:#fff}
+.cell.A{background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px);color:transparent}
+.cell.O{background:transparent;border:1px dashed var(--line);cursor:default}
+.cell.sunday{box-shadow:inset 0 -3px var(--claret)}
+.cell.bad{outline:2px solid var(--claret);outline-offset:1px}
+.cell.pref{box-shadow:inset 0 0 0 2px var(--teal)}
+.grid td.tot{font-size:14px;text-align:right;padding-left:8px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.grid tr.grp td{font-size:13px;font-weight:600;padding-top:10px;color:var(--mute)}
+.cov{font-size:12px;text-align:center;border-radius:4px;padding:4px 0;font-variant-numeric:tabular-nums;color:var(--mute)}
+.cov.low{background:var(--claret);color:#fff;font-weight:600}
+.hint{font-size:13px;color:var(--mute);margin-top:10px}
+.week .cell{height:44px}
+</style>
+<main class="band">
+  <div class="wrap">
+    <div class="ctrl">
+      <div class="tabs" id="tabs" role="group" aria-label="Período exibido"></div>
+      <div class="legend">
+        <span><i style="background:var(--work)"></i>Trabalho</span>
+        <span><i style="background:var(--teal)"></i>Folga</span>
+        <span><i style="background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)"></i>Férias</span>
+        <span><i style="border:1px dashed var(--line)"></i>Antes da admissão</span>
+      </div>
+    </div>
+    <div class="scroll"><table class="grid" id="grid"></table></div>
+    <p class="hint">Toque num dia para trocar trabalho e folga: o validador confere tudo na hora. A linha verde em 16/12 marca a entrada das 42h e das 2 folgas semanais.</p>
+  </div>
+</main>
+
+<style>
+.low2{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;align-items:start}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:20px}
+.panel h2{font-size:22px;margin-bottom:12px}
+.iss{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.iss li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;font-size:15px;line-height:1.4}
+.tag{font-size:12px;font-weight:600;padding:2px 8px;border-radius:4px;white-space:nowrap;height:fit-content}
+.tag.E{background:var(--claret);color:#fff}.tag.W{background:var(--band);color:var(--ink)}.tag.I{border:1px solid var(--line)}
+.ok{display:flex;gap:10px;align-items:center;font-weight:600;color:var(--teal)}
+.rules{width:100%;border-collapse:collapse;font-size:14px}
+.rules td{padding:8px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+.rules td:nth-child(2){white-space:nowrap;font-weight:600;text-align:right}
+.rules small{display:block;color:var(--mute);font-size:13px}
+.cov-t{margin-top:18px}
+@media(max-width:760px){.low2{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band" style="padding-top:0">
+  <div class="wrap low2">
+    <div class="panel">
+      <h2>Ocorrências</h2>
+      <ul class="iss" id="issues"></ul>
+    </div>
+    <div class="panel">
+      <h2>Regras aplicadas</h2>
+      <table class="rules">
+        <tr><td>Folgas por semana<small>Lei 605/1949 até 15/12 · EC 141/2026 a partir de 16/12. Semana da virada usa a regra mais protetiva.</small></td><td>1 → 2</td></tr>
+        <tr><td>Horas semanais<small>44h até 15/12 · 42h de 16/12/2026 a 15/12/2027 · 40h depois</small></td><td>42h</td></tr>
+        <tr><td>Jornada diária<small>Contratos de 8h; acima disso só com norma coletiva</small></td><td>8h</td></tr>
+        <tr><td>Dias seguidos de trabalho<small>OJ 410 TST, a validar</small></td><td>máx. 6</td></tr>
+        <tr><td>Folga no domingo<small>Comércio: Lei 10.101/2000, art. 6º, a validar</small></td><td>1 a cada 3</td></tr>
+      </table>
+      <table class="rules cov-t">
+        <tr><td>Caixa<small>3 às sextas e sábados</small></td><td>mín. 2</td></tr>
+        <tr><td>Repositor<small>2 às segundas</small></td><td>mín. 1</td></tr>
+        <tr><td>Fiscal<small>exatamente 1 aos domingos</small></td><td>mín. 1</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<script>
+{
+const DATA=[{"id":"e01","n":"Ana Souza","p":"caixa","r":"TTFFTTTTFFTTTTAAAAAAATTTTTFF","h":"TTTTTTFTTTTTTFTTTTTTF","pw":[],"pd":[]},{"id":"e02","n":"Bruno Lima","p":"caixa","r":"TTTTTFFTTTTTFFTTTTTFFFTTTTTF","h":"FTTTTTTFTTTTTTFTTTTTF","pw":[6],"pd":[]},{"id":"e03","n":"Carla Dias","p":"caixa","r":"TTFFTTTTTTFTTFTTTFFTTTTTTFTF","h":"TTFTTTTTTFTTTFTTFTTTT","pw":[],"pd":[10,17]},{"id":"e04","n":"Diego Alves","p":"caixa","r":"TFTTTTFFFTTTTTTFTTTTFFFTTTTT","h":"TTTTFTFTTTTFTTTTTTFTT","pw":[],"pd":[]},{"id":"e10","n":"João Prado","p":"caixa","r":"-------TTTTTFFFFTTTTTTFFTTTT","h":"?????????????????????","pw":[],"pd":[]},{"id":"e05","n":"Elisa Rocha","p":"repositor","r":"TTTTTFFFFTTTTTTFFTTTTTTFTTTF","h":"TTTTTTFTTTTTTFTTTTTTF","pw":[],"pd":[]},{"id":"e06","n":"Fábio Nunes","p":"repositor","r":"TFTTTFTTTTTTFFTTTTTFFFFTTTTT","h":"TFTTTTTTFTTTTFTFTTTTT","pw":[],"pd":[]},{"id":"e07","n":"Gabi Torres","p":"repositor","r":"TFTTTTFTTTTTFFFFTTTTTTFFTTTT","h":"TTTFTTFTTTFTTTTTTFTTT","pw":[],"pd":[]},{"id":"e08","n":"Hugo Pires","p":"fiscal","r":"TTTTFFTTTTTTFFTTTTFFTTTTTTFF","h":"TTTTTTFTTTTTTFTTTTTTF","pw":[],"pd":[]},{"id":"e09","n":"Íris Melo","p":"fiscal","r":"FTTTTTFFFTTTTTFTTTTTFFFTTTTT","h":"TTFTTTTTTFTTTFTTFTTTT","pw":[],"pd":[]}];
+const POS={caixa:"Caixa",repositor:"Repositor",fiscal:"Fiscal"};
+const WD=["seg","ter","qua","qui","sex","sáb","dom"];
+const START=new Date(2026,11,14), N=28, CUT=2; // índice de 16/12
+const day=i=>{const d=new Date(START);d.setDate(d.getDate()+i);return d};
+const wd=i=>(day(i).getDay()+6)%7;
+const fmt=i=>{const d=day(i);return String(d.getDate()).padStart(2,"0")+"/"+String(d.getMonth()+1).padStart(2,"0")};
+const minCov=(p,i)=>p==="caixa"?([4,5].includes(wd(i))?3:2):p==="repositor"?(wd(i)===0?2:1):1;
+const maxCov=(p,i)=>p==="fiscal"&&wd(i)===6?1:null;
+
+const orig=DATA.map(e=>e.r.split(""));
+let rows=orig.map(r=>r.slice()), hist=[], phase="draft", version=0, view=0;
+
+const st=(e,i)=>i>=0?rows[e][i]:(DATA[e].h[21+i]??"?");
+const work=(e,i)=>st(e,i)==="T";
+
+function validate(){
+  const out=[], bad=new Set(), covBad=new Set();
+  DATA.forEach((emp,e)=>{
+    for(let w=0;w<4;w++){
+      const ix=[...Array(7)].map((_,k)=>7*w+k);
+      const s=ix.map(i=>st(e,i));
+      const un=s.filter(c=>c==="A"||c==="-").length, wk=s.filter(c=>c==="T").length, rs=s.filter(c=>c==="F").length;
+      const req=Math.min(2,7-un);
+      if(rs<req){out.push(["E",`${emp.n}: ${rs} folga(s) na semana de ${fmt(7*w)}; mínimo ${req}.`]);ix.forEach(i=>bad.add(e+":"+i))}
+      if(wk*8>42){out.push(["E",`${emp.n}: ${wk*8}h na semana de ${fmt(7*w)}; limite 42h.`]);ix.forEach(i=>bad.add(e+":"+i))}
+      const tgt=Math.min(5,7-un-req);
+      if(wk<tgt)out.push(["W",`${emp.n}: ${wk} dia(s) de trabalho na semana de ${fmt(7*w)}; meta contratual ${tgt}.`]);
+    }
+    let streak=0,rep=false,run=[];
+    for(let i=-21;i<N;i++){
+      if(work(e,i)){streak++;run.push(i)}else{streak=0;rep=false;run=[]}
+      if(i>=0&&streak>6&&!rep){out.push(["E",`${emp.n}: ${streak} dias seguidos de trabalho até ${fmt(i)}; máximo 6.`]);run.filter(j=>j>=0).forEach(j=>bad.add(e+":"+j));rep=true}
+      if(rep&&i>=0&&streak>6)bad.add(e+":"+i);
+    }
+    for(let i=6;i<N;i+=7){
+      if([i,i-7,i-14].every(j=>work(e,j))){out.push(["E",`${emp.n}: 3 domingos seguidos de trabalho até ${fmt(i)}.`]);bad.add(e+":"+i)}
+    }
+    const miss=[];
+    for(let i=0;i<N;i++)if(work(e,i)&&(emp.pw.includes(wd(i))||emp.pd.includes(i)))miss.push(fmt(i));
+    if(miss.length)out.push(["W",`${emp.n}: preferência de folga não atendida em ${miss.join(", ")}.`]);
+  });
+  for(const p of Object.keys(POS))for(let i=0;i<N;i++){
+    const n=DATA.reduce((a,emp,e)=>a+(emp.p===p&&work(e,i)?1:0),0), lo=minCov(p,i), hi=maxCov(p,i);
+    if(n<lo){out.push(["E",`${POS[p]} em ${fmt(i)}: ${n} de ${lo} no mínimo.`]);covBad.add(p+":"+i)}
+    if(hi!==null&&n>hi){out.push(["E",`${POS[p]} em ${fmt(i)}: ${n}, acima do máximo de ${hi}.`]);covBad.add(p+":"+i)}
+  }
+  out.push(["I","João Prado foi admitido em 21/12: sem histórico anterior para conferir descanso."]);
+  out.sort((a,b)=>"EWI".indexOf(a[0])-"EWI".indexOf(b[0]));
+  return {out,bad,covBad};
+}
+
+function render(){
+  const v=validate(), errs=v.out.filter(x=>x[0]==="E").length, warns=v.out.filter(x=>x[0]==="W").length;
+  const idx=view===4?[...Array(N).keys()]:[...Array(7)].map((_,k)=>7*view+k);
+  const g=document.getElementById("grid");
+  g.classList.toggle("week",view!==4);
+  let h=`<thead><tr><th class="nm">Pessoa</th>${idx.map(i=>`<th class="${wd(i)===6?"sun":""} ${i===CUT?"cut":""}">${WD[wd(i)]}<br>${day(i).getDate()}</th>`).join("")}<th>Folgas</th><th>Dom.</th></tr></thead><tbody>`;
+  let last="";
+  DATA.forEach((emp,e)=>{
+    if(emp.p!==last){last=emp.p;h+=`<tr class="grp"><td colspan="${idx.length+3}">${POS[emp.p]}</td></tr>`}
+    const cells=idx.map(i=>{
+      const c=rows[e][i], cls=c==="-"?"O":c, edit=c==="T"||c==="F";
+      const pref=c==="F"&&(emp.pw.includes(wd(i))||emp.pd.includes(i));
+      const lbl=`${emp.n}, ${WD[wd(i)]} ${fmt(i)}: ${c==="T"?"trabalho":c==="F"?"folga":c==="A"?"férias":"antes da admissão"}`;
+      return `<td><button class="cell ${cls} ${wd(i)===6?"sunday":""} ${v.bad.has(e+":"+i)?"bad":""} ${pref?"pref":""}" data-e="${e}" data-i="${i}" aria-label="${lbl}" ${edit?"":"disabled"}>${c==="T"?"T":c==="F"?"F":""}</button></td>`;
+    }).join("");
+    const rest=idx.filter(i=>rows[e][i]==="F").length, sun=idx.filter(i=>wd(i)===6&&rows[e][i]==="T").length;
+    h+=`<tr><td class="nm">${emp.n}</td>${cells}<td class="tot">${rest}</td><td class="tot">${sun}</td></tr>`;
+  });
+  for(const p of Object.keys(POS)){
+    h+=`<tr><td class="nm"><small>Cobertura ${POS[p].toLowerCase()}</small></td>${idx.map(i=>{
+      const n=DATA.reduce((a,emp,e)=>a+(emp.p===p&&work(e,i)?1:0),0);
+      return `<td><div class="cov ${v.covBad.has(p+":"+i)?"low":""}">${n}/${minCov(p,i)}</div></td>`}).join("")}<td></td><td></td></tr>`;
+  }
+  g.innerHTML=h+"</tbody>";
+
+  document.getElementById("issues").innerHTML=(errs?"":`<li><span class="ok">✓ Nenhum erro: todas as regras obrigatórias e a cobertura mínima foram cumpridas.</span></li>`)+
+    v.out.map(([s,m])=>`<li><span class="tag ${s}">${s==="E"?"Erro":s==="W"?"Aviso":"Info"}</span><span>${m}</span></li>`).join("");
+  document.getElementById("fRest").textContent=rows.flat().filter(c=>c==="F").length;
+  document.getElementById("fErr").textContent=errs;
+  document.getElementById("fErrBox").classList.toggle("err",errs>0);
+  document.getElementById("fWarn").textContent=warns;
+
+  const changed=rows.some((r,e)=>r.join("")!==orig[e].join(""));
+  const txt=errs?`${errs} erro(s): não pode ser aprovada`:
+    phase==="published"?`Publicada · versão ${version}`:
+    phase==="approved"?"Aprovada · pronta para publicar":
+    version?`Rascunho da versão ${version+1} · alterada após publicação`:
+    changed?"Editada à mão · sem erros, pronta para aprovar":"Gerada pelo motor · sem erros, pronta para aprovar";
+  document.getElementById("statusTxt").textContent=txt;
+  document.getElementById("status").classList.toggle("bad",errs>0);
+  document.getElementById("approve").disabled=errs>0||phase!=="draft";
+  document.getElementById("publish").disabled=phase!=="approved";
+  document.getElementById("undo").disabled=!hist.length;
+  document.getElementById("reset").disabled=!changed;
+  document.querySelectorAll(".tab").forEach(t=>t.setAttribute("aria-pressed",String(+t.dataset.v===view)));
+}
+
+document.getElementById("tabs").innerHTML=[0,1,2,3].map(w=>`<button class="tab" data-v="${w}">Semana ${fmt(7*w)}</button>`).join("")+`<button class="tab" data-v="4">4 semanas</button>`;
+document.getElementById("tabs").addEventListener("click",ev=>{const t=ev.target.closest(".tab");if(t){view=+t.dataset.v;render()}});
+document.getElementById("grid").addEventListener("click",ev=>{
+  const b=ev.target.closest(".cell");if(!b||b.disabled)return;
+  const e=+b.dataset.e,i=+b.dataset.i;
+  hist.push(rows.map(r=>r.slice()));
+  rows[e][i]=rows[e][i]==="T"?"F":"T";
+  if(phase!=="draft")phase="draft";
+  render();
+});
+document.getElementById("undo").onclick=()=>{if(hist.length){rows=hist.pop();phase="draft";render()}};
+document.getElementById("reset").onclick=()=>{hist.push(rows.map(r=>r.slice()));rows=orig.map(r=>r.slice());phase="draft";render()};
+document.getElementById("approve").onclick=()=>{phase="approved";render()};
+document.getElementById("publish").onclick=()=>{version++;phase="published";render()};
+view=window.innerWidth<760?0:4;
+render();
+}
+</script>
+</body>
+</html>

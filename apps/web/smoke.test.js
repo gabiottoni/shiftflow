@@ -1,0 +1,145 @@
+// Rodar: npm i jsdom@24 && node apps/web/smoke.test.js apps/web
+// Smoke test do app web com um Supabase simulado em memória.
+const { JSDOM } = require("jsdom");
+const fs = require("fs");
+const path = require("path");
+const WEB = process.argv[2];
+
+function makeDb() {
+  const T = "t1", E = "est1", U = "u1";
+  const db = {
+    tenant_memberships: [{ role: "owner", tenant_id: T, user_id: U, tenants: { name: "Mercado Teste" } }],
+    establishments: [{ id: E, tenant_id: T, name: "Loja Centro", timezone: "America/Sao_Paulo", week_start: 0, created_at: "1" }],
+    job_positions: [{ id: "p1", tenant_id: T, code: "caixa", name: "Caixa" }],
+    coverage_requirements: [{ id: "c1", establishment_id: E, job_position_id: "p1", min_staff: 1, max_staff: null, weekdays: [0], specific_date: null }],
+    employees: [{ id: "e1", tenant_id: T, employee_code: "001", full_name: "Ana <b>", active: true }],
+    employment_contracts: [{ id: "k1", employee_id: "e1", establishment_id: E, job_position_id: "p1", start_date: "2026-01-01", end_date: null, daily_minutes: 480, work_days_per_week: 5 }],
+    employee_absences: [], employee_preferences: [],
+    schedule_periods: [{ id: "per1", establishment_id: E, start_date: "2026-12-14", end_date: "2026-12-20", status: "DRAFT", created_at: "1" }],
+    schedule_generations: [{ id: "g1", period_id: "per1", number: 1, status: "DONE", solver_status: "OPTIMAL", publishable: true, approved_at: null, created_at: "2026-12-04T10:00:00Z",
+      input_snapshot: { employees: [{ id: "e1", name: "Ana <b>", position_id: "caixa" }] } }],
+    schedule_publications: [],
+    schedule_assignments: ["14","15","16","17","18","19","20"].map((d, i) => ({ employee_id: "e1", generation_id: "g1", work_date: `2026-12-${d}`, type: i > 4 ? "REST" : "WORK" })),
+    validation_issues: [{ generation_id: "g1", code: "PREFERENCE_UNMET", severity: "WARNING", message: "Aviso <i>teste</i>" }],
+    rule_versions: [{ tenant_id: T, rule_type: "MAX_WEEKLY_HOURS", params: { hours: 42 }, effective_from: "2026-12-16", effective_to: "2027-12-15", source_ref: "EC 141", status: "APPROVED" }],
+  };
+  const calls = [];
+  class Q {
+    constructor(t) { this.t = t; this.f = []; this.op = "select"; this.r = null; this.one = false; }
+    select() { return this; } order() { return this; } limit() { return this; } range() { return this; }
+    eq(k, v) { this.f.push((r) => r[k] === v); return this; }
+    neq(k, v) { this.f.push((r) => r[k] !== v); return this; }
+    gte(k, v) { this.f.push((r) => r[k] >= v); return this; }
+    is(k, v) { this.f.push((r) => (r[k] ?? null) === v); return this; }
+    single() { this.one = true; return this; }
+    insert(r) { this.op = "insert"; this.r = r; return this; }
+    upsert(r) { this.op = "insert"; this.r = r; return this; }
+    update(r) { this.op = "update"; this.r = r; return this; }
+    delete() { this.op = "delete"; return this; }
+    then(res, rej) {
+      calls.push([this.op, this.t, this.r]);
+      const rows = (db[this.t] || []);
+      let data;
+      if (this.op === "insert") { const items = [].concat(this.r).map((x) => ({ id: "new" + calls.length, ...x })); rows.push(...items); data = this.one ? items[0] : items; }
+      else if (this.op === "update") { rows.filter((r) => this.f.every((f) => f(r))).forEach((r) => Object.assign(r, this.r)); data = null; }
+      else if (this.op === "delete") { db[this.t] = rows.filter((r) => !this.f.every((f) => f(r))); data = null; }
+      else { const out = rows.filter((r) => this.f.every((f) => f(r))); data = this.one ? out[0] : out; }
+      return Promise.resolve({ data, error: null }).then(res, rej);
+    }
+  }
+  const session = { user: { id: U } };
+  let listener = null;
+  return {
+    db, calls,
+    client: {
+      from: (t) => new Q(t),
+      rpc: (fn, args) => { calls.push(["rpc", fn, args]); return Promise.resolve({ data: fn === "publish_generation" ? 1 : "x", error: null }); },
+      auth: {
+        _session: session,
+        getSession: async () => ({ data: { session: makeDb.loggedIn ? session : null } }),
+        onAuthStateChange: (cb) => { listener = cb; },
+        signInWithPassword: async () => { makeDb.loggedIn = true; listener("SIGNED_IN", session); return { data: { session }, error: null }; },
+        signUp: async () => ({ data: { session: null }, error: null }),
+        signOut: async () => ({ error: null }),
+      },
+    },
+  };
+}
+
+async function run(loggedIn, hash) {
+  makeDb.loggedIn = loggedIn;
+  const mock = makeDb();
+  const html = fs.readFileSync(path.join(WEB, "index.html"), "utf8").replace(/<script src=[^>]+><\/script>/g, "");
+  const dom = new JSDOM(html, { runScripts: "outside-only", url: "https://gabiottoni.github.io/shiftflow/" + (hash || "") });
+  const w = dom.window;
+  const errors = [];
+  w.addEventListener("error", (e) => errors.push(e.message));
+  w.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
+  w.confirm = () => true;
+  w.fetch = async () => ({});
+  w.SHIFTFLOW_CONFIG = { supabaseUrl: "x", supabaseKey: "y", workerUrl: "" };
+  w.supabase = { createClient: () => mock.client };
+  w.eval(fs.readFileSync(path.join(WEB, "app.js"), "utf8"));
+  await new Promise((r) => setTimeout(r, 80));
+  return { w, mock, errors, text: () => w.document.getElementById("app").textContent, html: () => w.document.getElementById("app").innerHTML };
+}
+
+(async () => {
+  let fails = 0;
+  const check = (name, cond) => { console.log((cond ? "OK   " : "FALHA") + " " + name); if (!cond) fails++; };
+
+  let t = await run(false);
+  check("tela de login", t.text().includes("Entrar") && t.text().includes("Criar conta"));
+  t.w.document.querySelector('[data-m="signup"]').click();
+  await new Promise((r) => setTimeout(r, 20));
+  const f = t.w.document.getElementById("f-auth");
+  f.elements.email.value = "rh@empresa.com"; f.elements.password.value = "senha12345";
+  f.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 50));
+  check("cadastro pede confirmação de e-mail", t.text().includes("Enviamos um link de confirmação"));
+  const f2 = t.w.document.getElementById("f-auth");
+  f2.elements.email.value = "rh@empresa.com"; f2.elements.password.value = "senha12345";
+  f2.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 100));
+  check("login leva às escalas", t.text().includes("Escalas de folgas"));
+  check("sem erros JS (login)", !t.errors.length);
+
+  t = await run(true, "#escalas");
+  check("lista de períodos", t.text().includes("14/12/2026 a 20/12/2026"));
+
+  t = await run(true, "#periodo/per1");
+  check("grade da escala", t.w.document.querySelectorAll(".c").length === 7);
+  check("folgas em teal", t.w.document.querySelectorAll(".c.F").length === 2);
+  check("nome escapado na grade", t.html().includes("Ana &lt;b&gt;") && t.w.document.querySelectorAll(".grid b").length === 0);
+  check("ocorrência escapada", t.html().includes("&lt;i&gt;teste"));
+  check("aprovar habilitado", !t.w.document.getElementById("approve").disabled);
+  t.w.document.getElementById("approve").click();
+  await new Promise((r) => setTimeout(r, 50));
+  check("rpc approve chamada", t.mock.calls.some((c) => c[0] === "rpc" && c[1] === "approve_generation"));
+  check("sem erros JS (período)", !t.errors.length);
+
+  t = await run(true, "#equipe");
+  check("equipe lista pessoa", t.text().includes("8h × 5 dias"));
+  const fe = t.w.document.getElementById("f-emp");
+  fe.elements.name.value = "Bruno"; fe.querySelector('[name=pref][value="6"]').checked = true;
+  fe.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  check("insere funcionário + contrato + preferência", ["employees", "employment_contracts", "employee_preferences"].every((tb) => t.mock.calls.some((c) => c[0] === "insert" && c[1] === tb)));
+  check("sem erros JS (equipe)", !t.errors.length);
+
+  t = await run(true, "#funcoes");
+  const fc = t.w.document.querySelector("form[data-pos]");
+  check("cobertura pré-preenchida", fc.querySelector("[name=min0]").value === "1");
+  fc.querySelector("[name=min5]").value = "3";
+  fc.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 50));
+  const ins = t.mock.calls.find((c) => c[0] === "insert" && c[1] === "coverage_requirements");
+  check("salva cobertura por dia", ins && ins[2].length === 2 && ins[2].some((r) => r.weekdays[0] === 5 && r.min_staff === 3));
+  check("sem erros JS (funções)", !t.errors.length);
+
+  t = await run(true, "#regras");
+  check("regras", t.text().includes("42h") && t.text().includes("16/12/2026"));
+
+  console.log(fails ? `${fails} falha(s)` : "TUDO OK");
+  process.exit(fails ? 1 : 0);
+})();

@@ -1,0 +1,251 @@
+"""Validador independente do solver.
+
+Recebe a entrada e uma lista de atribuições (geradas pelo motor OU editadas à
+mão pelo RH) e confere todas as regras obrigatórias. Não importa nada do
+OR-Tools: é código Python simples, fácil de ler e de testar, e é a última
+palavra antes de aprovar/publicar.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, timedelta
+
+from .models import Assignment, DayType, Employee, Issue, RuleType, ScheduleInput
+from .rules import (
+    coverage_bounds,
+    fixed_state,
+    history_index,
+    lookback_days,
+    resolve,
+    strictest,
+    weeks_touching,
+)
+
+NON_WORKING = {DayType.REST, DayType.ABSENCE, DayType.OFF_CONTRACT}
+
+
+def _fmt(d: date) -> str:
+    return d.strftime("%d/%m/%Y")
+
+
+class _Timeline:
+    """Estado de cada funcionário em cada dia: período (atribuições) + histórico."""
+
+    def __init__(self, inp: ScheduleInput, assignments: list[Assignment]):
+        self.inp = inp
+        self.hist = history_index(inp)
+        self.by_key: dict[tuple[str, date], list[Assignment]] = defaultdict(list)
+        for a in assignments:
+            self.by_key[(a.employee_id, a.date)].append(a)
+
+    def get(self, emp_id: str, d: date) -> DayType | None:
+        """None = desconhecido (antes do período sem histórico, ou depois do período)."""
+        if self.inp.period_start <= d <= self.inp.period_end:
+            items = self.by_key.get((emp_id, d))
+            return items[0].type if items else None
+        if d < self.inp.period_start:
+            return self.hist.get((emp_id, d))
+        return None
+
+    def is_work(self, emp_id: str, d: date) -> bool:
+        return self.get(emp_id, d) == DayType.WORK
+
+
+def validate(inp: ScheduleInput, assignments: list[Assignment]) -> list[Issue]:
+    tl = _Timeline(inp, assignments)
+    issues: list[Issue] = []
+    days = inp.period_days()
+    emp_ids = {e.id for e in inp.employees}
+
+    # 1. Completude e coerência com contrato/ausências -------------------------
+    for (emp_id, d), items in tl.by_key.items():
+        if emp_id not in emp_ids:
+            issues.append(Issue(code="UNKNOWN_EMPLOYEE", severity="ERROR",
+                                message=f"Atribuição para funcionário desconhecido ({emp_id}).",
+                                employee_id=emp_id, dates=[d]))
+        if not (inp.period_start <= d <= inp.period_end):
+            issues.append(Issue(code="OUT_OF_PERIOD", severity="ERROR",
+                                message=f"Atribuição fora do período em {_fmt(d)}.",
+                                employee_id=emp_id, dates=[d]))
+        if len(items) > 1:
+            issues.append(Issue(code="DUPLICATE_ASSIGNMENT", severity="ERROR",
+                                message=f"Mais de uma atribuição no mesmo dia ({_fmt(d)}).",
+                                employee_id=emp_id, dates=[d]))
+
+    for emp in inp.employees:
+        for d in days:
+            got = tl.get(emp.id, d)
+            if got is None:
+                issues.append(Issue(code="MISSING_ASSIGNMENT", severity="ERROR",
+                                    message=f"{emp.name} sem atribuição em {_fmt(d)}.",
+                                    employee_id=emp.id, dates=[d]))
+                continue
+            fixed = fixed_state(inp, emp, d)
+            if fixed == DayType.ABSENCE and got != DayType.ABSENCE:
+                issues.append(Issue(code="ABSENCE_CONFLICT", severity="ERROR",
+                                    message=f"{emp.name} tem ausência aprovada em {_fmt(d)} "
+                                            f"mas está como {got.value}.",
+                                    employee_id=emp.id, dates=[d]))
+            elif fixed == DayType.OFF_CONTRACT and got != DayType.OFF_CONTRACT:
+                issues.append(Issue(code="OFF_CONTRACT_CONFLICT", severity="ERROR",
+                                    message=f"{emp.name} está fora da vigência do contrato em "
+                                            f"{_fmt(d)} mas está como {got.value}.",
+                                    employee_id=emp.id, dates=[d]))
+            elif fixed is None and got in (DayType.ABSENCE, DayType.OFF_CONTRACT):
+                issues.append(Issue(code="UNJUSTIFIED_ABSENCE", severity="ERROR",
+                                    message=f"{emp.name} marcado como {got.value} em {_fmt(d)} "
+                                            f"sem ausência ou fim de contrato cadastrado.",
+                                    employee_id=emp.id, dates=[d]))
+
+    # 2. Regras por funcionário ------------------------------------------------
+    for emp in inp.employees:
+        issues += _check_daily_hours(inp, tl, emp)
+        issues += _check_weeks(inp, tl, emp)
+        issues += _check_consecutive(inp, tl, emp)
+        issues += _check_sundays(inp, tl, emp)
+        issues += _check_preferences(inp, tl, emp)
+        issues += _check_history(inp, tl, emp)
+
+    # 3. Cobertura -------------------------------------------------------------
+    positions = sorted({e.position_id for e in inp.employees} | {c.position_id for c in inp.coverage})
+    for d in days:
+        for pos in positions:
+            lo, hi = coverage_bounds(inp, pos, d)
+            n = sum(1 for e in inp.employees if e.position_id == pos and tl.is_work(e.id, d))
+            if n < lo:
+                issues.append(Issue(code="COVERAGE_BELOW_MIN", severity="ERROR",
+                                    message=f"Cobertura de {pos} em {_fmt(d)}: {n} de {lo} mínimo.",
+                                    position_id=pos, dates=[d]))
+            if hi is not None and n > hi:
+                issues.append(Issue(code="COVERAGE_ABOVE_MAX", severity="ERROR",
+                                    message=f"Cobertura de {pos} em {_fmt(d)}: {n} acima do máximo {hi}.",
+                                    position_id=pos, dates=[d]))
+    return issues
+
+
+def _check_daily_hours(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    out = []
+    bad = []
+    rule_id = None
+    limit = None
+    for d in inp.period_days():
+        if not tl.is_work(emp.id, d):
+            continue
+        r = resolve(inp, RuleType.MAX_DAILY_HOURS, d, emp)
+        if r and emp.daily_hours > r.params["hours"] + 1e-9:
+            bad.append(d)
+            rule_id, limit = r.id, r.params["hours"]
+    if bad:
+        out.append(Issue(code="MAX_DAILY_HOURS", severity="ERROR",
+                         message=f"{emp.name}: jornada diária de {emp.daily_hours:g}h acima do limite "
+                                 f"de {limit:g}h em {len(bad)} dia(s).",
+                         employee_id=emp.id, dates=bad, rule_version_id=rule_id))
+    return out
+
+
+def _check_weeks(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    out = []
+    for week in weeks_touching(inp):
+        states = [tl.get(emp.id, d) for d in week]
+        work = sum(1 for s in states if s == DayType.WORK)
+        rest = sum(1 for s in states if s == DayType.REST)
+        unknown = sum(1 for s in states if s is None)
+        unavailable = sum(1 for s in states if s in (DayType.ABSENCE, DayType.OFF_CONTRACT))
+
+        min_rest, r = strictest(inp, RuleType.MIN_REST_DAYS_PER_WEEK, week, emp)
+        if min_rest is not None:
+            required = min(int(min_rest), 7 - unavailable)
+            if rest + unknown < required:
+                out.append(Issue(code="MIN_REST_PER_WEEK", severity="ERROR",
+                                 message=f"{emp.name}: {rest} folga(s) na semana de {_fmt(week[0])}; "
+                                         f"mínimo {required}.",
+                                 employee_id=emp.id, dates=week, rule_version_id=r.id))
+            elif rest < required:
+                out.append(Issue(code="REST_PENDING_NEXT_PERIOD", severity="INFO",
+                                 message=f"{emp.name}: semana de {_fmt(week[0])} precisa de "
+                                         f"{required - rest} folga(s) fora deste período.",
+                                 employee_id=emp.id, dates=week, rule_version_id=r.id))
+
+        max_h, r = strictest(inp, RuleType.MAX_WEEKLY_HOURS, week, emp)
+        if max_h is not None and work * emp.daily_minutes > round(max_h * 60):
+            out.append(Issue(code="MAX_WEEKLY_HOURS", severity="ERROR",
+                             message=f"{emp.name}: {work * emp.daily_hours:g}h na semana de "
+                                     f"{_fmt(week[0])}; limite {max_h:g}h.",
+                             employee_id=emp.id, dates=week, rule_version_id=r.id))
+
+        if unknown == 0 and min_rest is not None:
+            target = min(emp.work_days_per_week, 7 - unavailable - min(int(min_rest), 7 - unavailable))
+            if work < target:
+                out.append(Issue(code="WORK_TARGET_SHORTFALL", severity="WARNING",
+                                 message=f"{emp.name}: {work} dia(s) de trabalho na semana de "
+                                         f"{_fmt(week[0])}; meta contratual {target}.",
+                                 employee_id=emp.id, dates=week))
+    return out
+
+
+def _check_consecutive(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    out = []
+    start = inp.period_start - timedelta(days=lookback_days(inp))
+    streak = 0
+    reported = False
+    d = start
+    while d <= inp.period_end:
+        if tl.is_work(emp.id, d):
+            streak += 1
+        else:
+            streak, reported = 0, False
+        if d >= inp.period_start and streak:
+            r = resolve(inp, RuleType.MAX_CONSECUTIVE_WORK_DAYS, d, emp)
+            if r and streak > r.params["days"] and not reported:
+                out.append(Issue(code="MAX_CONSECUTIVE_WORK_DAYS", severity="ERROR",
+                                 message=f"{emp.name}: {streak} dias seguidos de trabalho até "
+                                         f"{_fmt(d)}; máximo {r.params['days']}.",
+                                 employee_id=emp.id, dates=[d], rule_version_id=r.id))
+                reported = True
+        d += timedelta(days=1)
+    return out
+
+
+def _check_sundays(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    out = []
+    for d in inp.period_days():
+        if d.weekday() != 6:
+            continue
+        r = resolve(inp, RuleType.SUNDAY_REST_FREQUENCY, d, emp)
+        if not r:
+            continue
+        n = r.params["every_n_sundays"]
+        window = [d - timedelta(days=7 * i) for i in range(n)]
+        if all(tl.is_work(emp.id, s) for s in window):
+            out.append(Issue(code="SUNDAY_REST_FREQUENCY", severity="ERROR",
+                             message=f"{emp.name}: {n} domingos seguidos de trabalho até {_fmt(d)}; "
+                                     f"precisa de folga em pelo menos 1 a cada {n}.",
+                             employee_id=emp.id, dates=sorted(window), rule_version_id=r.id))
+    return out
+
+
+def _check_preferences(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    p = emp.preferences
+    missed = [d for d in inp.period_days()
+              if (d.weekday() in p.rest_weekdays or d in p.rest_dates) and tl.is_work(emp.id, d)]
+    if not missed:
+        return []
+    return [Issue(code="PREFERENCE_UNMET", severity="WARNING",
+                  message=f"{emp.name}: preferência de folga não atendida em {len(missed)} dia(s).",
+                  employee_id=emp.id, dates=missed)]
+
+
+def _check_history(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    first_needed = inp.period_start - timedelta(days=lookback_days(inp))
+    if emp.contract_start and emp.contract_start >= inp.period_start:
+        return []
+    start = max(first_needed, emp.contract_start or first_needed)
+    missing = [d for d in (start + timedelta(days=i) for i in range((inp.period_start - start).days))
+               if tl.get(emp.id, d) is None]
+    if not missing:
+        return []
+    return [Issue(code="MISSING_HISTORY", severity="INFO",
+                  message=f"{emp.name}: sem histórico de {len(missing)} dia(s) antes do período; "
+                          f"descanso entre períodos não pôde ser totalmente verificado.",
+                  employee_id=emp.id, dates=[missing[0], missing[-1]])]

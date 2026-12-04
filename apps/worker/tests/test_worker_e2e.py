@@ -1,0 +1,192 @@
+"""Teste ponta a ponta: banco -> fila -> motor -> banco -> aprovação -> publicação.
+
+Precisa de um Postgres com as migrations aplicadas (ver supabase/tests/run_local.sh):
+    TEST_DATABASE_URL=postgresql:///shiftflow_test python -m pytest -q
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from shiftflow_worker.snapshot import build_snapshot
+from shiftflow_worker.worker import process_one
+
+URL = os.environ.get("TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL não definido")
+
+EXAMPLE = Path(__file__).parents[2] / "scheduler" / "examples" / "loja_centro.json"
+
+
+def seed(conn, *, coverage_scale: int = 1) -> dict:
+    ex = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    t, le, est = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    hr_user = uuid.uuid4()
+    conn.execute("insert into auth.users (id) values (%s)", (hr_user,))
+    conn.execute("insert into public.tenants (id, name) values (%s, 'Mercado Teste')", (t,))
+    conn.execute("insert into public.tenant_memberships (tenant_id, user_id, role) values (%s, %s, 'hr_admin')",
+                 (t, hr_user))
+    conn.execute("insert into public.legal_entities (id, tenant_id, name) values (%s, %s, 'Mercado Ltda')", (le, t))
+    conn.execute("""insert into public.establishments (id, tenant_id, legal_entity_id, name)
+                    values (%s, %s, %s, 'Loja Centro')""", (est, t, le))
+
+    positions = {}
+    for code in sorted({e["position_id"] for e in ex["employees"]}):
+        pid = uuid.uuid4()
+        positions[code] = pid
+        conn.execute("insert into public.job_positions (id, tenant_id, code, name) values (%s, %s, %s, %s)",
+                     (pid, t, code, code.title()))
+
+    emp_ids = {}
+    for e in ex["employees"]:
+        eid = uuid.uuid4()
+        emp_ids[e["id"]] = eid
+        conn.execute("""insert into public.employees (id, tenant_id, employee_code, full_name)
+                        values (%s, %s, %s, %s)""", (eid, t, e["id"], e["name"]))
+        conn.execute("""insert into public.employment_contracts
+                          (tenant_id, employee_id, establishment_id, job_position_id, start_date,
+                           daily_minutes, work_days_per_week)
+                        values (%s, %s, %s, %s, %s, %s, %s)""",
+                     (t, eid, est, positions[e["position_id"]], e["contract_start"],
+                      int(e["daily_hours"] * 60), e["work_days_per_week"]))
+        for a in e.get("absences", []):
+            conn.execute("""insert into public.employee_absences (tenant_id, employee_id, type, start_date, end_date)
+                            values (%s, %s, %s, %s, %s)""", (t, eid, a["type"], a["start"], a["end"]))
+        wds = e.get("preferences", {}).get("rest_weekdays")
+        if wds:
+            conn.execute("""insert into public.employee_preferences (tenant_id, employee_id, rest_weekdays)
+                            values (%s, %s, %s)""", (t, eid, wds))
+
+    for c in ex["coverage"]:
+        conn.execute("""insert into public.coverage_requirements
+                          (tenant_id, establishment_id, job_position_id, min_staff, max_staff, weekdays)
+                        values (%s, %s, %s, %s, %s, %s)""",
+                     (t, est, positions[c["position_id"]], c.get("min", 0) * coverage_scale,
+                      c.get("max"), c.get("weekdays", [])))
+
+    for r in ex["rules"]:
+        scope_est = est if r.get("scope", {}).get("establishment_id") else None
+        conn.execute("""insert into public.rule_versions
+                          (tenant_id, rule_type, params, effective_from, effective_to,
+                           scope_establishment_id, source_ref, status, approved_at)
+                        values (%s, %s, %s, %s, %s, %s, %s, 'APPROVED', now())""",
+                     (t, r["rule_type"], json.dumps(r["params"]), r["effective_from"],
+                      r.get("effective_to"), scope_est, r.get("source")))
+
+    period = uuid.uuid4()
+    conn.execute("""insert into public.schedule_periods (id, tenant_id, establishment_id, start_date, end_date)
+                    values (%s, %s, %s, %s, %s)""", (period, t, est, ex["period_start"], ex["period_end"]))
+    return {"tenant": t, "est": est, "period": period, "hr_user": hr_user, "emp_ids": emp_ids}
+
+
+def as_user(conn, user_id):
+    conn.execute("set role authenticated")
+    conn.execute("select set_config('request.jwt.claim.sub', %s, false)", (str(user_id),))
+
+
+def reset(conn):
+    conn.execute("reset role")
+
+
+@pytest.fixture
+def conn():
+    with psycopg.connect(URL, autocommit=True) as c:
+        # isola os testes: deixa só gerações deste teste na fila
+        c.execute("update public.schedule_generations set status = 'FAILED' where status = 'QUEUED'")
+        yield c
+
+
+def test_full_flow_generate_approve_publish(conn):
+    s = seed(conn)
+    as_user(conn, s["hr_user"])
+    gen_id = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
+    reset(conn)
+
+    assert process_one(conn, time_limit=20) == str(gen_id)
+
+    status, publishable, snap, solver = conn.execute(
+        "select status, publishable, input_snapshot, solver_status from public.schedule_generations where id = %s",
+        (gen_id,)).fetchone()
+    assert status == "DONE" and publishable is True and solver in ("OPTIMAL", "FEASIBLE")
+    assert len(snap["employees"]) == 10 and len(snap["rules"]) == 7  # a regra de 40h (2027) não toca o período
+
+    n = conn.execute("select count(*) from public.schedule_assignments where generation_id = %s",
+                     (gen_id,)).fetchone()[0]
+    assert n == 10 * 28
+
+    # férias da Ana viraram ausência
+    ana = s["emp_ids"]["e01"]
+    types = {r[0] for r in conn.execute(
+        """select type from public.schedule_assignments
+           where generation_id = %s and employee_id = %s and work_date between '2026-12-28' and '2027-01-03'""",
+        (gen_id, ana)).fetchall()}
+    assert types == {"ABSENCE"}
+
+    as_user(conn, s["hr_user"])
+    conn.execute("select public.approve_generation(%s)", (gen_id,))
+    version = conn.execute("select public.publish_generation(%s)", (gen_id,)).fetchone()[0]
+    reset(conn)
+    assert version == 1
+
+
+def test_second_generation_keeps_published_baseline(conn):
+    s = seed(conn)
+    as_user(conn, s["hr_user"])
+    g1 = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
+    reset(conn)
+    process_one(conn, time_limit=20)
+    as_user(conn, s["hr_user"])
+    conn.execute("select public.approve_generation(%s)", (g1,))
+    conn.execute("select public.publish_generation(%s)", (g1,))
+    g2 = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
+    reset(conn)
+    process_one(conn, time_limit=20)
+
+    snap = conn.execute("select input_snapshot from public.schedule_generations where id = %s", (g2,)).fetchone()[0]
+    assert len(snap["baseline"]) == 10 * 28
+    changed = conn.execute(
+        """select count(*) from public.schedule_assignments a
+           join public.schedule_assignments b on b.employee_id = a.employee_id and b.work_date = a.work_date
+           where a.generation_id = %s and b.generation_id = %s and a.type <> b.type""",
+        (g1, g2)).fetchone()[0]
+    assert changed == 0, "sem mudança nos dados, a nova geração deve repetir a publicada"
+
+
+def test_infeasible_generation_is_done_but_not_publishable(conn):
+    s = seed(conn, coverage_scale=3)  # exige o triplo de gente
+    as_user(conn, s["hr_user"])
+    gen_id = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
+    reset(conn)
+    process_one(conn, time_limit=20)
+
+    status, publishable, solver = conn.execute(
+        "select status, publishable, solver_status from public.schedule_generations where id = %s",
+        (gen_id,)).fetchone()
+    assert status == "DONE" and publishable is False and solver == "INFEASIBLE"
+    errors = conn.execute(
+        "select count(*) from public.validation_issues where generation_id = %s and severity = 'ERROR'",
+        (gen_id,)).fetchone()[0]
+    assert errors > 0
+
+    as_user(conn, s["hr_user"])
+    with pytest.raises(psycopg.errors.RaiseException):
+        conn.execute("select public.approve_generation(%s)", (gen_id,))
+    reset(conn)
+
+
+def test_snapshot_is_frozen(conn):
+    s = seed(conn)
+    snap1 = build_snapshot(conn, str(s["period"]))
+    as_user(conn, s["hr_user"])
+    g = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
+    reset(conn)
+    process_one(conn, time_limit=20)
+    # mudança posterior no cadastro não altera a geração já feita
+    conn.execute("update public.employees set full_name = 'Nome Novo' where tenant_id = %s", (s["tenant"],))
+    stored = conn.execute("select input_snapshot from public.schedule_generations where id = %s", (g,)).fetchone()[0]
+    assert {e["name"] for e in stored["employees"]} == {e["name"] for e in snap1["employees"]}

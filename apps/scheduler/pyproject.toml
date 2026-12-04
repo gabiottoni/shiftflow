@@ -1,0 +1,9 @@
+[project]
+name = "shiftflow-scheduler"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["ortools>=9.10", "pydantic>=2.6"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
