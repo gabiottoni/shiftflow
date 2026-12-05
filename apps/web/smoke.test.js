@@ -1,4 +1,4 @@
-// Rodar: npm i jsdom@24 && node apps/web/smoke.test.js apps/web
+// Rodar: npm i jsdom@24 exceljs@4.4.0 jspdf@2.5.2 jspdf-autotable@3.8.4 && node apps/web/smoke.test.js apps/web
 // Smoke test do app web com um Supabase simulado em memória.
 const { JSDOM } = require("jsdom");
 const fs = require("fs");
@@ -96,6 +96,17 @@ async function run(loggedIn, hash) {
   w.fetch = async () => ({});
   w.SHIFTFLOW_CONFIG = { supabaseUrl: "x", supabaseKey: "y", workerUrl: "" };
   w.supabase = { createClient: () => mock.client };
+  // bibliotecas de exportação: carregadas "sob demanda" (simula o onload do <script>)
+  w.ExcelJS = require("exceljs");
+  w.jspdf = { jsPDF: require("jspdf").jsPDF };
+  require("jspdf-autotable");
+  const origAppend = w.document.head.appendChild.bind(w.document.head);
+  w.document.head.appendChild = (el) => { if (el.tagName === "SCRIPT") { setTimeout(() => el.onload && el.onload(), 0); return el; } return origAppend(el); };
+  w.URL.createObjectURL = () => "blob:teste";
+  w.URL.revokeObjectURL = () => {};
+  w.__downloads = [];
+  w.HTMLAnchorElement.prototype.click = function () { w.__downloads.push(this.download); };
+  w.eval(fs.readFileSync(path.join(WEB, "export.js"), "utf8"));
   w.eval(fs.readFileSync(path.join(WEB, "app.js"), "utf8"));
   await new Promise((r) => setTimeout(r, 80));
   return { w, mock, errors, text: () => w.document.getElementById("app").textContent, html: () => w.document.getElementById("app").innerHTML };
@@ -139,6 +150,41 @@ async function run(loggedIn, hash) {
   await new Promise((r) => setTimeout(r, 50));
   check("rpc approve chamada", t.mock.calls.some((c) => c[0] === "rpc" && c[1] === "approve_generation"));
   check("sem erros JS (período)", !t.errors.length);
+
+  // exportações
+  t = await run(true, "#periodo/per1");
+  t.w.document.getElementById("xlsx").click();
+  await new Promise((r) => setTimeout(r, 400));
+  t.w.document.getElementById("pdf").click();
+  await new Promise((r) => setTimeout(r, 400));
+  check("baixa Excel e PDF", t.w.__downloads.some((n) => /^escala-loja-centro-2026-12-14-v1\.xlsx$/.test(n)) && t.w.__downloads.some((n) => /\.pdf$/.test(n)));
+  check("sem erros JS (exportação)", !t.errors.length);
+
+  // edição manual
+  t = await run(true, "#periodo/per1");
+  t.w.document.getElementById("edit-start").click();
+  check("barra de edição aparece", !t.w.document.getElementById("editbar").hidden);
+  const workCell = t.w.document.querySelector('.grid .c[data-ed="1"][data-t="WORK"]');
+  workCell.click();
+  const chooser = t.w.document.getElementById("chooser");
+  check("escolha mostra folga e turnos", !chooser.hidden && chooser.textContent.includes("Folga") && chooser.textContent.includes("M ·"));
+  chooser.querySelector('[data-t="REST"]').click();
+  check("célula vira folga destacada", workCell.textContent === "F" && workCell.classList.contains("CH"));
+  check("contador de alterações", t.w.document.getElementById("edit-count").textContent.includes("1 alteração"));
+  const restCell = t.w.document.querySelector('.grid .c[data-ed="1"][data-t="REST"]');
+  restCell.click();
+  t.w.document.querySelector('#chooser [data-s="s2"]').click();
+  check("folga vira turno da noite", restCell.textContent === "N" && restCell.classList.contains("N"));
+  workCell.click();
+  t.w.document.querySelector('#chooser [data-s="s1"]').click();
+  check("voltar ao original desfaz a alteração", !workCell.classList.contains("CH") && t.w.document.getElementById("edit-count").textContent.includes("1 alteração"));
+  check("dia de ausência/feriado não é editável", !t.w.document.querySelector('.grid .c[data-t="ABSENCE"][data-ed]'));
+  t.w.document.getElementById("edit-save").click();
+  await new Promise((r) => setTimeout(r, 80));
+  const mc = t.mock.calls.find((c) => c[0] === "rpc" && c[1] === "request_manual_generation");
+  check("salva nova versão com as alterações", mc && mc[2].p_base_generation_id === "g1" && mc[2].p_changes.length === 1
+    && mc[2].p_changes[0].type === "WORK" && mc[2].p_changes[0].shift_template_id === "s2");
+  check("sem erros JS (edição)", !t.errors.length);
 
   t = await run(true, "#equipe");
   check("equipe lista pessoa", t.text().includes("8h · 5x2"));

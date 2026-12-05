@@ -310,3 +310,84 @@ def test_next_period_gets_sunday_history(conn, wconn):
     assert len(hist) >= 8  # quem estava na escala anterior tem histórico de 4 domingos
     assert all(e["past_sundays_available"] <= 4 for e in hist)
     assert sum(e["past_sundays_off"] for e in hist) > 0
+
+
+def _done_generation(conn, wconn, s):
+    as_user(conn, s["hr_user"])
+    g = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
+    reset(conn)
+    process_one(wconn, time_limit=20)
+    return g
+
+
+def test_manual_edit_creates_new_validated_version(conn, wconn):
+    s = seed(conn)
+    g1 = _done_generation(conn, wconn, s)
+    ana = s["emp_ids"]["e01"]
+    # troca: Ana trabalha num dia em que folgava, e folga num dia em que trabalhava
+    rows = conn.execute("""select work_date, type from public.schedule_assignments
+                           where generation_id = %s and employee_id = %s and type in ('WORK','REST')
+                           order by work_date""", (g1, ana)).fetchall()
+    rest_day = next(r[0] for r in rows if r[1] == "REST")
+    work_day = next(r[0] for r in rows if r[1] == "WORK")
+    changes = [{"employee_id": str(ana), "date": rest_day.isoformat(), "type": "WORK", "shift_template_id": None},
+               {"employee_id": str(ana), "date": work_day.isoformat(), "type": "REST", "shift_template_id": None}]
+    as_user(conn, s["hr_user"])
+    g2 = conn.execute("select public.request_manual_generation(%s, %s)", (g1, json.dumps(changes))).fetchone()[0]
+    reset(conn)
+    process_one(wconn, time_limit=20)
+
+    status, solver, number, src = conn.execute(
+        "select status, solver_status, number, source from public.schedule_generations where id = %s", (g2,)).fetchone()
+    assert status == "DONE" and solver == "MANUAL" and number == 2 and src == "manual"
+    new = dict(conn.execute("""select work_date, type from public.schedule_assignments
+                               where generation_id = %s and employee_id = %s""", (g2, ana)).fetchall())
+    assert new[rest_day] == "WORK" and new[work_day] == "REST"
+    # a versão original continua intacta
+    old = dict(conn.execute("""select work_date, type from public.schedule_assignments
+                               where generation_id = %s and employee_id = %s""", (g1, ana)).fetchall())
+    assert old[rest_day] == "REST" and old[work_day] == "WORK"
+    codes = {r[0] for r in conn.execute("select code from public.validation_issues where generation_id = %s", (g2,))}
+    assert "MANUAL_EDIT" in codes
+
+
+def test_manual_edit_breaking_rules_is_not_publishable(conn, wconn):
+    s = seed(conn)
+    g1 = _done_generation(conn, wconn, s)
+    hugo = s["emp_ids"]["e08"]
+    days = [r[0] for r in conn.execute("""select work_date from public.schedule_assignments
+                                          where generation_id = %s and employee_id = %s and type in ('WORK','REST')
+                                          order by work_date limit 14""", (g1, hugo))]
+    changes = [{"employee_id": str(hugo), "date": d.isoformat(), "type": "WORK"} for d in days]  # 14 dias seguidos
+    as_user(conn, s["hr_user"])
+    g2 = conn.execute("select public.request_manual_generation(%s, %s)", (g1, json.dumps(changes))).fetchone()[0]
+    reset(conn)
+    process_one(wconn, time_limit=20)
+    publishable = conn.execute("select publishable from public.schedule_generations where id = %s", (g2,)).fetchone()[0]
+    assert publishable is False
+    codes = {r[0] for r in conn.execute(
+        "select code from public.validation_issues where generation_id = %s and severity = 'ERROR'", (g2,))}
+    assert "MAX_CONSECUTIVE_WORK_DAYS" in codes
+    as_user(conn, s["hr_user"])
+    with pytest.raises(psycopg.errors.RaiseException):
+        conn.execute("select public.approve_generation(%s)", (g2,))
+    reset(conn)
+
+
+def test_manual_edit_rejects_bad_input_and_other_tenants(conn, wconn):
+    s = seed(conn)
+    g1 = _done_generation(conn, wconn, s)
+    as_user(conn, s["hr_user"])
+    with pytest.raises(psycopg.errors.RaiseException):
+        conn.execute("select public.request_manual_generation(%s, %s)",
+                     (g1, json.dumps([{"employee_id": str(uuid.uuid4()), "date": "2026-12-20", "type": "WORK"}])))
+    with pytest.raises(psycopg.errors.RaiseException):
+        conn.execute("select public.request_manual_generation(%s, %s)",
+                     (g1, json.dumps([{"employee_id": str(s["emp_ids"]["e01"]), "date": "2030-01-01", "type": "WORK"}])))
+    reset(conn)
+    other = seed(conn)
+    as_user(conn, other["hr_user"])
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        conn.execute("select public.request_manual_generation(%s, %s)",
+                     (g1, json.dumps([{"employee_id": str(s["emp_ids"]["e01"]), "date": "2026-12-20", "type": "REST"}])))
+    reset(conn)

@@ -7,7 +7,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
-      - run: npm i --no-save jsdom@24 && node apps/web/smoke.test.js apps/web
+      - run: npm i --no-save jsdom@24 exceljs@4.4.0 jspdf@2.5.2 jspdf-autotable@3.8.4
+      - run: node apps/web/smoke.test.js apps/web
+      - run: node apps/web/export.test.js apps/web /tmp/exportacao
   motor:
     runs-on: ubuntu-latest
     steps:

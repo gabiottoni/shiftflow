@@ -97,6 +97,15 @@
 - Compara só quem estava disponível em todos os domingos do período (férias ficam de fora);
   12x36 segue a própria alternância. Aviso SUNDAY_UNEVEN quando não deu para igualar.
 
+## Edição manual e exportação (05/12/2026)
+- Editar escala: o RH troca dias de trabalho/folga e o turno; ao salvar vira uma NOVA
+  versão (source = manual) baseada na anterior, que continua intacta. O worker aplica as
+  alterações sobre o snapshot congelado da versão base e roda só o validador. Versão com
+  erro não pode ser aprovada. Ausência, feriado e fora do contrato não são editáveis ali.
+- Exportar: Excel (abas Escala colorida, Detalhado com entrada/saída no fuso da unidade,
+  Ocorrências) e PDF paisagem (A4 até 31 dias, A3 acima) com legenda e rodapé.
+  Bibliotecas locais (CSP só permite scripts do próprio site), carregadas sob demanda.
+
 ## Próximas regras (não feitas ainda)
 - Grupos/equipes fixos e dinâmicos.
 - Cobertura específica para feriados abertos (hoje vale a cobertura do dia da semana).

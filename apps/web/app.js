@@ -773,6 +773,7 @@ async function renderPeriod(id) {
   </div></section>`);
 
   const act = (btnId, fn) => { const b = document.getElementById(btnId); if (b) b.onclick = async () => { busy(b, true); try { await fn(); } catch (e) { toast(errMsg(e), true); busy(b, false); } }; };
+  if (document.getElementById("tools")) wireScheduleTools(id, g, running);
   act("gen", async () => { await q(sb.rpc("request_generation", { p_period_id: id })); kickWorker(); renderPeriod(id); });
   act("approve", async () => { await q(sb.rpc("approve_generation", { p_generation_id: g.id })); toast("Escala aprovada."); renderPeriod(id); });
   act("publish", async () => { const v = await q(sb.rpc("publish_generation", { p_generation_id: g.id, p_notes: null })); toast(`Escala publicada (versão ${v}).`); renderPeriod(id); });
@@ -788,10 +789,71 @@ async function renderPeriod(id) {
   }
 }
 
+function wireScheduleTools(periodId, g, running) {
+  const xb = document.getElementById("xlsx"), pb = document.getElementById("pdf");
+  const run = async (b, fn) => { busy(b, true, "Gerando…"); try { await fn(); } catch (e) { toast(errMsg(e), true); } finally { busy(b, false); } };
+  xb.onclick = () => run(xb, exportXlsx);
+  pb.onclick = () => run(pb, exportPdf);
+
+  const startBtn = document.getElementById("edit-start"), bar = document.getElementById("editbar"), chooser = document.getElementById("chooser");
+  const changes = new Map();
+  let editing = false;
+  if (running || !CURRENT || g.status !== "DONE") startBtn.disabled = true;
+  const counter = () => {
+    document.getElementById("edit-count").textContent = `${changes.size} alteração${changes.size === 1 ? "" : "ões"}`;
+    document.getElementById("edit-save").disabled = changes.size === 0;
+  };
+  const shiftsActive = CURRENT ? CURRENT.shifts.filter((x) => x.active) : [];
+  startBtn.onclick = () => {
+    editing = true; bar.hidden = false; startBtn.hidden = true;
+    document.querySelectorAll('.grid .c[data-ed="1"]').forEach((c) => { c.setAttribute("role", "button"); c.tabIndex = 0; c.style.cursor = "pointer"; });
+    counter();
+  };
+  document.getElementById("edit-cancel").onclick = () => renderPeriod(periodId);
+  const setCell = (cell, type, sid) => {
+    const key = cell.dataset.e + "|" + cell.dataset.d;
+    const origT = cell.dataset.t, origS = CURRENT.ASH[cell.dataset.e + cell.dataset.d] || null;
+    if (type === origT && (sid || null) === origS) changes.delete(key);
+    else changes.set(key, { employee_id: cell.dataset.e, date: cell.dataset.d, type, shift_template_id: type === "WORK" ? (sid || null) : null });
+    const sh = sid ? CURRENT.SH[sid] : null;
+    cell.className = "c " + (type === "REST" ? "F" : "") + (sh && sh.remote ? " R" : sh && shiftInfo(sh).isNight ? " N" : "") + (wdOf(cell.dataset.d) === 6 ? " sun" : "") + (changes.has(key) ? " CH" : "");
+    cell.textContent = type === "REST" ? "F" : sh ? CURRENT.AB[sid] : "T";
+    counter();
+  };
+  const openChooser = (cell) => {
+    const emp = CURRENT.emps.find((x) => x.id === cell.dataset.e);
+    const opts = [["REST", "", "Folga"], ...(shiftsActive.length ? shiftsActive.map((x) => ["WORK", x.id, `${x.abbr} · ${x.name} ${hhmm(x.start_time)}–${hhmm(x.end_time)}`]) : [["WORK", "", "Trabalho"]])];
+    chooser.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:8px"><b>${esc(emp ? emp.name : "")} · ${WD[wdOf(cell.dataset.d)]} ${br(cell.dataset.d)}</b><button class="btn ghost" data-x>Fechar</button></div>
+      <div class="row">${opts.map(([t, sid, l]) => `<button class="btn ${t === "REST" ? "teal" : ""}" data-t="${t}" data-s="${esc(sid)}">${esc(l)}</button>`).join("")}</div>`;
+    chooser.hidden = false;
+    chooser.querySelector("[data-x]").onclick = () => { chooser.hidden = true; };
+    chooser.querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => { setCell(cell, b.dataset.t, b.dataset.s); chooser.hidden = true; }));
+  };
+  const grid = document.querySelector(".grid");
+  grid.addEventListener("click", (ev) => {
+    const cell = ev.target.closest('.c[data-ed="1"]');
+    if (editing && cell) openChooser(cell);
+  });
+  grid.addEventListener("keydown", (ev) => {
+    const cell = ev.target.closest('.c[data-ed="1"]');
+    if (editing && cell && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); openChooser(cell); }
+  });
+  const save = document.getElementById("edit-save");
+  save.onclick = async () => {
+    busy(save, true, "Salvando…");
+    try {
+      await q(sb.rpc("request_manual_generation", { p_base_generation_id: g.id, p_changes: [...changes.values()] }));
+      kickWorker();
+      toast("Alterações enviadas. O validador está conferindo a nova versão.");
+      renderPeriod(periodId);
+    } catch (e) { toast(errMsg(e), true); busy(save, false); }
+  };
+}
+
 async function scheduleView(per, g) {
   const [snapRow, assigns, issues] = await Promise.all([
     q(sb.from("schedule_generations").select("input_snapshot").eq("id", g.id).single()),
-    fetchAll(() => sb.from("schedule_assignments").select("employee_id,work_date,type,shift_template_id").eq("generation_id", g.id).order("work_date")),
+    fetchAll(() => sb.from("schedule_assignments").select("employee_id,work_date,type,shift_template_id,starts_at,ends_at").eq("generation_id", g.id).order("work_date")),
     q(sb.from("validation_issues").select("code,severity,message,employee_id,dates").eq("generation_id", g.id)),
   ]);
   const snap = snapRow.input_snapshot || { employees: [] };
@@ -816,21 +878,30 @@ async function scheduleView(per, g) {
   const excess = issues.filter((i) => i.code === "EXCESS_REST");
   const excessDays = new Set(excess.flatMap((i) => (i.dates || []).map((d) => i.employee_id + d)));
   let last = "", rows = "";
+  const KIND = { WORK: "WORK", REST: "REST", ABSENCE: "ABSENCE", OFF_CONTRACT: "OFF", HOLIDAY: "HOLIDAY" };
+  const groups = [];
   emps.forEach((e) => {
-    if (e.position_id !== last) { last = e.position_id; rows += `<tr class="grp"><td colspan="${days.length + 3}">${esc(posName[e.position_id] || e.position_id)}</td></tr>`; }
+    if (e.position_id !== last) { last = e.position_id; groups.push({ position: posName[e.position_id] || e.position_id, rows: [] }); rows += `<tr class="grp"><td colspan="${days.length + 3}">${esc(posName[e.position_id] || e.position_id)}</td></tr>`; }
+    const mrow = { name: e.name, cells: [] };
+    groups[groups.length - 1].rows.push(mrow);
     const cells = days.map((d) => {
       const t = A[e.id + d], sid = ASH[e.id + d], sh = SH[sid];
+      let kind = KIND[t] || "OFF";
       let [cls, txt] = sym[t] || ["O", "?"];
       let tip = `${e.name} ${br(d)}`;
-      if (sh) { txt = AB[sid]; tip += ` · ${sh.name} ${hhmm(sh.start_time)}–${hhmm(sh.end_time)}${sh.remote ? " (remoto)" : ""}`; if (sh.remote) cls += " R"; else if (shiftInfo(sh).isNight) cls += " N"; }
+      if (sh) { txt = AB[sid]; tip += ` · ${sh.name} ${hhmm(sh.start_time)}–${hhmm(sh.end_time)}${sh.remote ? " (remoto)" : ""}`; if (sh.remote) { cls += " R"; kind = "REMOTE"; } else if (shiftInfo(sh).isNight) { cls += " N"; kind = "NIGHT"; } }
+      let excessCell = false;
       if (t === "REST") {
-        if (fixedRest(e, d)) { txt = "FF"; cls += " FX"; tip += " · folga fixa"; }
-        else if (preferred(e, d)) { txt = "FP"; tip += " · folga preferida atendida"; }
-        if (excessDays.has(e.id + d)) { cls += " EX"; tip += " · semana com folgas além do regime"; }
+        if (fixedRest(e, d)) { txt = "FF"; cls += " FX"; tip += " · folga fixa"; kind = "FF"; }
+        else if (preferred(e, d)) { txt = "FP"; tip += " · folga preferida atendida"; kind = "FP"; }
+        if (excessDays.has(e.id + d)) { cls += " EX"; tip += " · semana com folgas além do regime"; excessCell = true; }
       }
-      return `<td><div class="c ${cls} ${wdOf(d) === 6 ? "sun" : ""}" title="${esc(tip)}">${esc(txt)}</div></td>`;
+      mrow.cells.push({ code: txt === "?" ? "" : (t === "OFF_CONTRACT" ? "–" : t === "ABSENCE" ? "A" : txt), kind, excess: excessCell, tip });
+      const editable = t === "WORK" || t === "REST";
+      return `<td><div class="c ${cls} ${wdOf(d) === 6 ? "sun" : ""}" title="${esc(tip)}" data-e="${esc(e.id)}" data-d="${d}" data-t="${esc(t || "")}"${editable ? ' data-ed="1"' : ""}>${esc(txt)}</div></td>`;
     }).join("");
     const rest = days.filter((d) => A[e.id + d] === "REST").length, sun = days.filter((d) => wdOf(d) === 6 && A[e.id + d] === "REST").length;
+    mrow.restCount = rest; mrow.sundayOff = sun;
     rows += `<tr><td class="nm">${esc(e.name)}</td>${cells}<td class="tot">${rest}</td><td class="tot">${sun}</td></tr>`;
   });
   const order = { ERROR: 0, WARNING: 1, INFO: 2 }, LBL = { ERROR: "Erro", WARNING: "Aviso", INFO: "Info" };
@@ -844,14 +915,88 @@ async function scheduleView(per, g) {
       <p class="small muted" style="margin-top:0">Essas pessoas ficaram com mais folgas do que o regime pede. Os dias aparecem com contorno vermelho na escala.</p>
       <ul class="iss">${Object.entries(byPerson).sort((a, b) => b[1].n - a[1].n).map(([name, v]) => `<li><span class="tag WARNING">+${v.n}</span><span><b>${esc(name)}</b>: ${v.n} folga(s) a mais no período. ${esc([...v.causes][0] || "")}</span></li>`).join("")}</ul>
     </div>` : "";
+  // modelo para Excel/PDF
+  const tz = (S.est && S.est.timezone) || "America/Sao_Paulo";
+  const fmtTs = (ts) => (ts ? new Intl.DateTimeFormat("pt-BR", { timeZone: tz, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(ts)) : "");
+  const STATUS = { WORK: "Trabalho", REST: "Folga", ABSENCE: "Ausência", HOLIDAY: "Feriado (fechado)", OFF_CONTRACT: "Fora do contrato" };
+  const usedShifts = shifts.filter((x) => assigns.some((a) => a.shift_template_id === x.id));
+  CURRENT = {
+    g, per, days, emps, A, ASH, SH, AB, shifts,
+    model: {
+      title: `Escala de folgas · ${br(per.start_date)} a ${br(per.end_date)}`,
+      company: S.tenant.name, unit: S.est.name, unitSlug: slug(S.est.name), periodSlug: per.start_date,
+      periodLabel: `${br(per.start_date)} a ${br(per.end_date)}`,
+      versionLabel: `Versão nº ${g.number}${g.solver_status === "MANUAL" ? " (editada à mão)" : ""}`, versionNumber: g.number,
+      statusLabel: g.approved_at ? "Aprovada" : nErr ? `Rascunho com ${nErr} erro(s): não aprovada` : "Rascunho: ainda não aprovada",
+      generatedAt: new Date().toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }),
+      days: days.map((d) => ({ iso: d, wd: WD[wdOf(d)], dayNum: parse(d).getDate(), isSunday: wdOf(d) === 6 })),
+      groups,
+      legend: [
+        ...usedShifts.map((x) => ({ code: AB[x.id], label: `${x.name} · ${hhmm(x.start_time)}–${hhmm(x.end_time)}${x.remote ? " (remoto)" : ""}`, kind: x.remote ? "REMOTE" : shiftInfo(x).isNight ? "NIGHT" : "WORK" })),
+        ...(usedShifts.length ? [] : [{ code: "T", label: "Trabalho", kind: "WORK" }]),
+        { code: "F", label: "Folga", kind: "REST" }, { code: "FF", label: "Folga fixa", kind: "FF" }, { code: "FP", label: "Folga preferida atendida", kind: "FP" },
+        { code: "A", label: "Ausência (férias, afastamento)", kind: "ABSENCE" }, { code: "H", label: "Feriado (unidade fechada)", kind: "HOLIDAY" },
+      ],
+      detail: emps.flatMap((e) => days.map((d) => {
+        const a = assigns.find((x) => x.employee_id === e.id && x.work_date === d) || {};
+        const sh = SH[a.shift_template_id];
+        return { name: e.name, position: posName[e.position_id] || e.position_id, date: br(d), weekday: WD[wdOf(d)],
+          status: STATUS[a.type] || "", shift: sh ? `${AB[sh.id]} · ${sh.name}` : "", start: fmtTs(a.starts_at), end: fmtTs(a.ends_at) };
+      })),
+      issues: issues.map((i) => ({ severity: LBL[i.severity], message: i.message })),
+    },
+  };
   const verdict = g.solver_status === "INFEASIBLE"
     ? `<div class="panel"><p class="err">Não existe escala que cumpra todas as regras com a equipe e a cobertura atuais.</p><p class="small">Veja abaixo onde falta gente. Ajuste a cobertura, contrate ou mude férias e gere de novo. A grade mostra só um rascunho para referência e não pode ser aprovada.</p></div>`
     : nErr ? `<div class="panel"><p class="err">${nErr} erro(s) encontrados pelo validador.</p></div>`
-    : `<div class="panel"><b style="color:var(--teal)">✓ Escala sem erros:</b> folgas, horas, dias seguidos, domingos e cobertura conferidos.</div>`;
+    : `<div class="panel"><b style="color:var(--teal)">✓ Escala sem erros:</b> folgas, horas, dias seguidos, domingos e cobertura conferidos${g.solver_status === "MANUAL" ? ", inclusive as alterações feitas à mão" : ""}.</div>`;
   return `${verdict}${excessBox}
     <div class="legend"><span><i style="background:var(--work)"></i>Trabalho</span><span><i style="background:var(--teal)"></i>F = folga</span><span><b>FF</b> = folga fixa</span><span><b>FP</b> = folga preferida atendida</span><span><i style="background:var(--teal);outline:2px solid var(--claret)"></i>Folga além do regime</span><span><i style="background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)"></i>Ausência</span><span><i style="border:1px dashed var(--line)"></i>Fora do contrato</span><span><i style="background:var(--band);outline:1px solid var(--line)"></i>Feriado (fechado)</span>${shifts.filter((x) => assigns.some((a) => a.shift_template_id === x.id)).map((x) => `<span><b>${esc(AB[x.id])}</b> = ${esc(x.name)} ${hhmm(x.start_time)}–${hhmm(x.end_time)}${x.remote ? " (remoto)" : ""}</span>`).join("")}</div>
+    <div class="row" id="tools">
+      <button class="btn" id="edit-start">Editar escala</button>
+      <button class="btn ghost" id="xlsx">Baixar Excel</button>
+      <button class="btn ghost" id="pdf">Baixar PDF</button>
+    </div>
+    <div class="panel" id="editbar" hidden style="position:sticky;top:8px;z-index:5;border-color:var(--teal)">
+      <div class="row" style="justify-content:space-between">
+        <span><b>Modo de edição:</b> toque num dia de trabalho ou folga para trocar. <span id="edit-count" class="pill">0 alteração</span></span>
+        <span class="row"><button class="btn pri" id="edit-save" disabled>Salvar como nova versão</button><button class="btn ghost" id="edit-cancel">Descartar</button></span>
+      </div>
+      <p class="small muted" style="margin:6px 0 0">Ausências, feriados e dias fora do contrato não mudam aqui: ajuste no cadastro. Ao salvar, o validador confere tudo de novo e a versão atual continua guardada.</p>
+    </div>
+    <div id="chooser" class="panel" hidden style="position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:20;max-width:min(560px,calc(100vw - 32px));box-shadow:0 8px 30px rgba(0,0,0,.25)"></div>
     <div class="scroll"><table class="grid"><thead><tr><th class="nm">Pessoa</th>${days.map((d) => `<th class="${wdOf(d) === 6 ? "sun" : ""}">${WD[wdOf(d)]}<br>${parse(d).getDate()}</th>`).join("")}<th>Folgas</th><th title="Domingos de folga no período">Dom.<br>folga</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="panel"><h3 style="margin-bottom:10px">Ocorrências</h3>${issues.length ? `<ul class="iss">${issues.map((i) => `<li><span class="tag ${i.severity}">${LBL[i.severity]}</span><span>${esc(i.message)}</span></li>`).join("")}</ul>` : `<p class="muted">Nenhuma.</p>`}</div>`;
+}
+
+// ---------------------------------------------------------------- exportação (bibliotecas carregadas sob demanda)
+let CURRENT = null; // escala aberta: modelo de exportação e dados para edição
+const loaded = {};
+function loadScript(src) {
+  if (!loaded[src]) loaded[src] = new Promise((ok, fail) => {
+    const el = document.createElement("script");
+    el.src = src; el.onload = ok; el.onerror = () => fail(new Error("Não foi possível carregar " + src));
+    document.head.appendChild(el);
+  });
+  return loaded[src];
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+async function exportXlsx() {
+  await loadScript("vendor/exceljs-4.4.0.min.js");
+  const buf = await window.SFExport.toXlsx(CURRENT.model, window.ExcelJS);
+  download(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), window.SFExport.fileBase(CURRENT.model) + ".xlsx");
+}
+async function exportPdf() {
+  await loadScript("vendor/jspdf-2.5.2.umd.min.js");
+  await loadScript("vendor/jspdf-autotable-3.8.4.min.js");
+  const doc = window.SFExport.toPdf(CURRENT.model, window.jspdf.jsPDF);
+  download(doc.output("blob"), window.SFExport.fileBase(CURRENT.model) + ".pdf");
 }
 
 // ---------------------------------------------------------------- regras, dias de folga e feriados

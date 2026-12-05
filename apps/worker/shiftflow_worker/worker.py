@@ -25,7 +25,8 @@ from zoneinfo import ZoneInfo
 import psycopg
 from psycopg.types.json import Jsonb
 
-from shiftflow_scheduler import ScheduleInput, generate
+from shiftflow_scheduler import ALGORITHM_VERSION, ScheduleInput, generate, validate
+from shiftflow_scheduler.models import Assignment, DayType
 
 from .snapshot import build_snapshot
 
@@ -46,16 +47,26 @@ def process_one(conn: psycopg.Connection, time_limit: float = 60.0) -> str | Non
     log.info("geração %s: iniciando", gen_id)
 
     try:
-        with conn.transaction():
-            snapshot = build_snapshot(conn, str(period_id))
-            conn.execute(
-                "update public.schedule_generations set input_snapshot = %s, input_hash = %s where id = %s",
-                (Jsonb(snapshot), _hash(snapshot), gen_id),
-            )
-
-        engine_input = {k: v for k, v in snapshot.items() if k != "timezone"}
-        inp = ScheduleInput.model_validate({**engine_input, "time_limit_seconds": time_limit})
-        result = generate(inp)
+        source, base_id, changes = conn.execute(
+            "select source, base_generation_id, manual_changes from public.schedule_generations where id = %s",
+            (gen_id,)).fetchone()
+        if source == "manual":
+            snapshot, inp, result = _manual(conn, tenant_id, base_id, changes, time_limit)
+            with conn.transaction():
+                conn.execute(
+                    "update public.schedule_generations set input_snapshot = %s, input_hash = %s where id = %s",
+                    (Jsonb(snapshot), _hash(snapshot), gen_id),
+                )
+        else:
+            with conn.transaction():
+                snapshot = build_snapshot(conn, str(period_id))
+                conn.execute(
+                    "update public.schedule_generations set input_snapshot = %s, input_hash = %s where id = %s",
+                    (Jsonb(snapshot), _hash(snapshot), gen_id),
+                )
+            engine_input = {k: v for k, v in snapshot.items() if k != "timezone"}
+            inp = ScheduleInput.model_validate({**engine_input, "time_limit_seconds": time_limit})
+            result = generate(inp)
 
         with conn.transaction():
             pos = dict(conn.execute("select code, id from public.job_positions where tenant_id = %s",
@@ -105,10 +116,11 @@ def process_one(conn: psycopg.Connection, time_limit: float = 60.0) -> str | Non
                    set status = 'DONE', solver_status = %s, publishable = %s,
                        algorithm_version = %s, stats = %s, finished_at = now()
                    where id = %s""",
-                (result.status.value, result.publishable, result.algorithm_version,
+                (getattr(result.status, "value", result.status), result.publishable, result.algorithm_version,
                  Jsonb({**result.stats, "objective": result.objective}), gen_id),
             )
-        log.info("geração %s: %s, publicável=%s", gen_id, result.status.value, result.publishable)
+        log.info("geração %s: %s, publicável=%s", gen_id, getattr(result.status, "value", result.status),
+                 result.publishable)
     except Exception as exc:  # registra a falha sem derrubar o worker
         log.error("geração %s falhou: %s", gen_id, exc)
         conn.rollback()
@@ -120,6 +132,66 @@ def process_one(conn: psycopg.Connection, time_limit: float = 60.0) -> str | Non
             )
         log.debug(traceback.format_exc())
     return str(gen_id)
+
+
+class _ManualResult:
+    """Resultado de uma versão editada à mão: só o validador roda."""
+
+    def __init__(self, assignments, issues, changes_count):
+        self.assignments = assignments
+        self.issues = issues
+        self.status = "MANUAL"
+        self.publishable = not any(i.severity == "ERROR" for i in issues)
+        self.algorithm_version = f"{ALGORITHM_VERSION}+manual"
+        self.stats = {"manual_changes": changes_count}
+        self.objective = None
+
+
+def _manual(conn: psycopg.Connection, tenant_id, base_id, changes: list[dict], time_limit: float):
+    """Aplica as alterações do RH sobre a versão base e valida, usando o snapshot congelado da base."""
+    snapshot = conn.execute("select input_snapshot from public.schedule_generations where id = %s",
+                            (base_id,)).fetchone()[0]
+    engine_input = {k: v for k, v in snapshot.items() if k != "timezone"}
+    inp = ScheduleInput.model_validate({**engine_input, "time_limit_seconds": time_limit})
+    est_id = snapshot["establishment_id"]
+    code_of = {str(i): c for c, i in conn.execute(
+        "select code, id from public.shift_templates where tenant_id = %s and establishment_id = %s",
+        (tenant_id, est_id)).fetchall()}
+    rows = conn.execute(
+        """select a.employee_id, a.work_date, a.type, a.absence_type, st.code
+           from public.schedule_assignments a left join public.shift_templates st on st.id = a.shift_template_id
+           where a.generation_id = %s""", (base_id,)).fetchall()
+    current = {(str(r[0]), r[1].isoformat()): Assignment(
+        employee_id=str(r[0]), date=r[1], type=DayType(r[2]), absence_type=r[3], shift_id=r[4]) for r in rows}
+
+    from shiftflow_scheduler.models import Issue
+    notes = []
+    applied = 0
+    for ch in changes:
+        key = (ch["employee_id"], ch["date"])
+        a = current.get(key)
+        if a is None:
+            notes.append(Issue(code="MANUAL_UNKNOWN_DAY", severity="WARNING",
+                               message=f"Alteração ignorada: pessoa ou dia fora desta escala ({ch['date']}).",
+                               employee_id=ch["employee_id"]))
+            continue
+        if a.type not in (DayType.WORK, DayType.REST):
+            notes.append(Issue(code="MANUAL_LOCKED_DAY", severity="WARNING",
+                               message=f"Alteração ignorada em {a.date.strftime('%d/%m')}: o dia é ausência, "
+                                       f"feriado ou fora do contrato. Mude isso no cadastro.",
+                               employee_id=a.employee_id, dates=[a.date]))
+            continue
+        sid = ch.get("shift_template_id")
+        current[key] = Assignment(employee_id=a.employee_id, date=a.date, type=DayType(ch["type"]),
+                                  shift_id=code_of.get(str(sid)) if (sid and ch["type"] == "WORK") else None)
+        applied += 1
+
+    assignments = sorted(current.values(), key=lambda x: (x.employee_id, x.date))
+    issues = notes + validate(inp, assignments)
+    issues.insert(0, Issue(code="MANUAL_EDIT", severity="INFO",
+                           message=f"Versão editada à mão: {applied} alteração(ões) sobre a versão anterior, "
+                                   f"conferidas pelo validador."))
+    return snapshot, inp, _ManualResult(assignments, issues, applied)
 
 
 def main(argv: list[str] | None = None) -> int:
