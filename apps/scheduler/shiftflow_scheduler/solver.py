@@ -33,6 +33,8 @@ from .models import (
     SolveStatus,
 )
 from .rules import (
+    PATTERN_DAYS,
+    daily_limit_minutes,
     allowed_shifts,
     candidate_shifts,
     week_fully_in_period,
@@ -52,7 +54,7 @@ from .rules import (
 )
 from .validator import validate
 
-ALGORITHM_VERSION = "shiftflow-folgas/0.3.0"
+ALGORITHM_VERSION = "shiftflow-folgas/0.4.0"
 SLACK_PENALTY = 1_000_000
 
 
@@ -166,10 +168,10 @@ class _Model:
         for e in inp.employees:
             for d in self.days:
                 # turno acima do limite diário não pode ser usado
-                r = resolve(inp, RuleType.MAX_DAILY_HOURS, d, e)
-                if r and (e.id, d) in self.x:
+                limit = daily_limit_minutes(inp, e, d)
+                if limit is not None and (e.id, d) in self.x:
                     for sh in self.allowed[e.id]:
-                        if sh.effective_min > round(r.params["hours"] * 60):
+                        if sh.effective_min > limit:
                             m.Add(self.y[(e.id, d, sh.id)] == 0)
 
                 r = resolve(inp, RuleType.MIN_REST_BETWEEN_SHIFTS, d, e)
@@ -219,6 +221,9 @@ class _Model:
         inp, m = self.inp, self.m
         look = lookback_days(inp)
         for e in inp.employees:
+            if e.is_12x36:
+                self._twelve_36(e, look)
+                continue
             # Semanas: folgas mínimas e horas máximas
             for week in weeks_touching(inp):
                 states = [self.state(e, d) for d in week]
@@ -280,6 +285,33 @@ class _Model:
                 terms = [self.work(e, s) for s in window]
                 if any(isinstance(t, cp_model.IntVar) for t in terms):
                     m.Add(sum(terms) <= n - 1)
+
+    def _twelve_36(self, e: Employee, look: int) -> None:
+        """12x36: um dia de trabalho, um de folga, sempre alternando. Ausência, feriado ou
+        fora de contrato interrompem a sequência. O descanso semanal já está embutido."""
+        inp, m = self.inp, self.m
+        start = inp.period_start - timedelta(days=1)
+        days = [start + timedelta(days=i) for i in range((inp.period_end - start).days + 1)]
+        for d0, d1 in zip(days, days[1:]):
+            s0, s1 = self.state(e, d0), self.state(e, d1)
+            ok0 = isinstance(s0, cp_model.IntVar) or s0 in PATTERN_DAYS
+            ok1 = isinstance(s1, cp_model.IntVar) or s1 in PATTERN_DAYS
+            if not (ok0 and ok1):
+                continue
+            if not (isinstance(s0, cp_model.IntVar) or isinstance(s1, cp_model.IntVar)):
+                continue
+            m.Add(self.work(e, d0) + self.work(e, d1) == 1)
+        # domingo continua valendo
+        for d in self.days:
+            if d.weekday() != 6:
+                continue
+            r = resolve(inp, RuleType.SUNDAY_REST_FREQUENCY, d, e)
+            if not r:
+                continue
+            n = int(r.params["every_n_sundays"])
+            terms = [self.work(e, d - timedelta(days=7 * j)) for j in range(n)]
+            if any(isinstance(t, cp_model.IntVar) for t in terms):
+                m.Add(sum(terms) <= n - 1)
 
     def _coverage(self) -> None:
         inp, m = self.inp, self.m
@@ -474,8 +506,21 @@ def precheck(inp: ScheduleInput) -> list[Issue]:
             issues.append(Issue(code="REMOTE_WITHOUT_SHIFT", severity="WARNING",
                                 message=f"{e.name}: tem dias remotos combinados, mas nenhum turno remoto liberado para ela.",
                                 employee_id=e.id))
+        if e.regime == "6x1":
+            late = [w for w in weeks_touching(inp)
+                    if (strictest(inp, RuleType.MIN_REST_DAYS_PER_WEEK, w, e)[0] or 0) >= 2]
+            if late:
+                issues.append(Issue(code="REGIME_6X1_LAW", severity="WARNING",
+                                    message=f"{e.name}: o regime 6x1 não cabe na regra de 2 folgas por semana "
+                                            f"(EC 141/2026, a partir de 16/12/2026). A escala dá 2 folgas. Para manter "
+                                            f"6x1 é preciso norma coletiva com compensação, cadastrada em Regras.",
+                                    employee_id=e.id, dates=late[0]))
         r = resolve(inp, RuleType.MAX_DAILY_HOURS, sample, e)
-        if r and opts:
+        if e.is_12x36 and opts and all(sh.effective_min > 720 for sh in opts):
+            issues.append(Issue(code="SHIFT_TOO_LONG", severity="ERROR",
+                                message=f"{e.name}: no 12x36 o turno pode ter no máximo 12h (com hora noturna reduzida).",
+                                employee_id=e.id))
+        if r and opts and not e.is_12x36:
             limit = round(r.params["hours"] * 60)
             too_long = [sh for sh in opts if sh.effective_min > limit]
             if too_long and len(too_long) == len(opts):
@@ -489,20 +534,20 @@ def precheck(inp: ScheduleInput) -> list[Issue]:
                                     message=f"{e.name}: o(s) turno(s) {', '.join(sh.name for sh in too_long)} passam de "
                                             f"{r.params['hours']:g}h/dia e não serão usados.",
                                     employee_id=e.id, rule_version_id=r.id))
-        elif r and e.daily_hours > r.params["hours"] + 1e-9:
+        elif r and not opts and not e.is_12x36 and e.daily_hours > r.params["hours"] + 1e-9:
             issues.append(Issue(code="CONTRACT_DAILY_HOURS", severity="ERROR",
                                 message=f"{e.name}: contrato de {e.daily_hours:g}h/dia acima do limite "
                                         f"de {r.params['hours']:g}h. Revise o contrato ou cadastre a "
                                         f"norma coletiva que autoriza.",
                                 employee_id=e.id, rule_version_id=r.id))
         r = resolve(inp, RuleType.MIN_REST_DAYS_PER_WEEK, sample, e)
-        if r and e.work_days_per_week > 7 - int(r.params["days"]):
+        if r and not e.is_12x36 and e.regime != "6x1" and e.work_days_per_week > 7 - int(r.params["days"]):
             issues.append(Issue(code="CONTRACT_WORK_DAYS", severity="WARNING",
                                 message=f"{e.name}: meta de {e.work_days_per_week} dias/semana "
                                         f"incompatível com {r.params['days']} folgas semanais.",
                                 employee_id=e.id, rule_version_id=r.id))
         r = resolve(inp, RuleType.MAX_WEEKLY_HOURS, sample, e)
-        if r and not opts and e.work_days_per_week * e.daily_hours > r.params["hours"] + 1e-9:
+        if r and not opts and not e.is_12x36 and e.work_days_per_week * e.daily_hours > r.params["hours"] + 1e-9:
             issues.append(Issue(code="CONTRACT_WEEKLY_HOURS", severity="WARNING",
                                 message=f"{e.name}: {e.work_days_per_week} dias × {e.daily_hours:g}h = "
                                         f"{e.work_days_per_week * e.daily_hours:g}h/semana, acima do "
@@ -517,7 +562,7 @@ def precheck(inp: ScheduleInput) -> list[Issue]:
                                 message=f"{e.name}: há regra de folga fixa e de dia sem folga no mesmo dia da semana.",
                                 employee_id=e.id, dates=conflicts[:7]))
         for week in weeks_touching(inp):
-            if week[0] < inp.period_start or week[-1] > inp.period_end:
+            if week[0] < inp.period_start or week[-1] > inp.period_end or e.is_12x36:
                 continue
             free = [d for d in week if fixed_state(inp, e, d) is None]
             must_work = [d for d in free if forced_day(inp, e, d)[0] == "WORK"]

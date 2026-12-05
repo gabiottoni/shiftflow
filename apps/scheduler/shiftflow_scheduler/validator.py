@@ -13,6 +13,8 @@ from datetime import date, timedelta
 
 from .models import Assignment, DayType, Employee, Issue, RuleType, ScheduleInput
 from .rules import (
+    PATTERN_DAYS,
+    daily_limit_minutes,
     allowed_shifts,
     week_fully_in_period,
     day_minutes,
@@ -189,10 +191,11 @@ def _check_daily_hours(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list
     for d in inp.period_days():
         if not tl.is_work(emp.id, d):
             continue
-        r = resolve(inp, RuleType.MAX_DAILY_HOURS, d, emp)
-        if r and tl.minutes(emp, d) > round(r.params["hours"] * 60):
+        lim = daily_limit_minutes(inp, emp, d)
+        if lim is not None and tl.minutes(emp, d) > lim:
+            r = resolve(inp, RuleType.MAX_DAILY_HOURS, d, emp)
             bad.append(d)
-            rule_id, limit = r.id, r.params["hours"]
+            rule_id, limit = (r.id if r else None), lim / 60
     if bad:
         out.append(Issue(code="MAX_DAILY_HOURS", severity="ERROR",
                          message=f"{emp.name}: jornada diária acima do limite de {limit:g}h "
@@ -202,6 +205,8 @@ def _check_daily_hours(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list
 
 
 def _check_weeks(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    if emp.is_12x36:
+        return _check_12x36(inp, tl, emp)
     out = []
     for week in weeks_touching(inp):
         states = [tl.get(emp.id, d) for d in week]
@@ -233,17 +238,67 @@ def _check_weeks(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue
                              employee_id=emp.id, dates=week, rule_version_id=r.id))
 
         if unknown == 0 and min_rest is not None:
-            target = min(emp.work_days_per_week, 7 - unavailable - min(int(min_rest), 7 - unavailable))
+            required = min(int(min_rest), 7 - unavailable)
+            target = min(emp.work_days_per_week, 7 - unavailable - required)
             if work < target:
-                out.append(Issue(code="WORK_TARGET_SHORTFALL", severity="WARNING",
-                                 message=f"{emp.name}: {work} dia(s) de trabalho na semana de "
-                                         f"{_fmt(week[0])}; meta contratual {target}.",
-                                 employee_id=emp.id, dates=week))
+                extra = target - work
+                rest_days = [d for d in week if tl.get(emp.id, d) == DayType.REST]
+                out.append(Issue(code="EXCESS_REST", severity="WARNING",
+                                 message=f"{emp.name}: {rest} folga(s) na semana de {_fmt(week[0])}, {extra} a mais "
+                                         f"do que o regime {emp.regime_label()} pede. "
+                                         f"Causa provável: {_excess_cause(inp, tl, emp, rest_days)}",
+                                 employee_id=emp.id, dates=rest_days))
+    return out
+
+
+def _excess_cause(inp: ScheduleInput, tl: _Timeline, emp: Employee, rest_days: list[date]) -> str:
+    """Explica por que a pessoa não foi escalada em dias de folga a mais."""
+    full_days = []
+    for d in rest_days:
+        _, hi = coverage_bounds(inp, emp.position_id, d)
+        if hi is not None:
+            n = sum(1 for e in inp.employees if e.position_id == emp.position_id and tl.is_work(e.id, d)
+                    and not (tl.shift(e.id, d) is not None and tl.shift(e.id, d).remote))
+            if n >= hi:
+                full_days.append((d, hi))
+                continue
+        shifts = allowed_shifts(inp, emp)
+        if shifts:
+            caps = [coverage_bounds(inp, emp.position_id, d, sh.id)[1] for sh in shifts]
+            counts = [sum(1 for e in inp.employees if e.position_id == emp.position_id and tl.shift(e.id, d) is not None
+                          and tl.shift(e.id, d).id == sh.id) for sh in shifts]
+            if all(c is not None and n >= c for c, n in zip(caps, counts)):
+                full_days.append((d, None))
+    if full_days:
+        dias = ", ".join(d.strftime("%d/%m") for d, _ in full_days[:5])
+        return (f"o máximo de pessoas de {emp.position_id} já estava preenchido em {dias}. "
+                f"Revise o máximo na cobertura ou o tamanho da equipe.")
+    if inp.shifts and not allowed_shifts(inp, emp):
+        return "nenhum turno cabe na jornada do contrato dela."
+    return ("as regras obrigatórias (horas na semana, dias seguidos, domingos ou 11h entre jornadas) "
+            "não deixaram encaixar mais dias de trabalho.")
+
+
+def _check_12x36(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    """12x36: nunca dois dias seguidos de trabalho nem duas folgas seguidas."""
+    out = []
+    start = inp.period_start - timedelta(days=1)
+    days = [start + timedelta(days=i) for i in range((inp.period_end - start).days + 1)]
+    for d0, d1 in zip(days, days[1:]):
+        s0, s1 = tl.get(emp.id, d0), tl.get(emp.id, d1)
+        if s0 in PATTERN_DAYS and s0 == s1:
+            what = "dois dias seguidos de trabalho" if s0 == DayType.WORK else "duas folgas seguidas"
+            out.append(Issue(code="TWELVE36_PATTERN", severity="ERROR",
+                             message=f"{emp.name}: {what} em {_fmt(d0)} e {_fmt(d1)}; no 12x36 trabalho e folga "
+                                     f"se alternam.",
+                             employee_id=emp.id, dates=[d0, d1]))
     return out
 
 
 def _check_consecutive(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
     out = []
+    if emp.is_12x36:
+        return out
     start = inp.period_start - timedelta(days=lookback_days(inp))
     streak = 0
     reported = False

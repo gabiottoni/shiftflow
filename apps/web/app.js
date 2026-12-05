@@ -253,8 +253,15 @@ async function getShifts(includeInactive = false) {
 }
 
 // ---------------------------------------------------------------- dados comuns
+const REGIMES = {
+  "5x2": { label: "5x2", days: 5, help: "5 dias de trabalho e 2 folgas por semana." },
+  "6x1": { label: "6x1", days: 6, help: "6 dias de trabalho e 1 folga. A partir de 16/12/2026 a lei exige 2 folgas por semana (EC 141/2026): só com convenção coletiva e compensação." },
+  "12x36": { label: "12x36", days: null, help: "12h de trabalho e 36h de descanso, alternando dias. Exige acordo individual escrito, convenção ou acordo coletivo (CLT art. 59-A). Cadastre turnos de 12h." },
+  "custom": { label: "Personalizado", days: null, help: "Os dias de trabalho por semana são definidos pessoa a pessoa (ex.: meio período)." },
+};
+const regimeDays = (pos, contract) => { const r = REGIMES[pos && pos.work_regime] || REGIMES.custom; return r.days ?? (pos && pos.work_regime === "12x36" ? null : contract.work_days_per_week); };
 async function getPositions() {
-  return q(sb.from("job_positions").select("id,code,name").eq("tenant_id", S.tenant.id).order("name"));
+  return q(sb.from("job_positions").select("id,code,name,work_regime,regime_basis").eq("tenant_id", S.tenant.id).order("name"));
 }
 async function getTeam() {
   const [emps, contracts] = await Promise.all([
@@ -278,8 +285,17 @@ async function renderPositions() {
     const rows = cov.filter((c) => c.job_position_id === p.id && !c.specific_date && !c.shift_template_id);
     const sval = (sid, d) => { const r = cov.find((c) => c.job_position_id === p.id && c.shift_template_id === sid && c.weekdays.length === 1 && c.weekdays[0] === d); return r ? r.min_staff : 0; };
     const val = (d, k) => { const r = rows.find((c) => c.weekdays.length === 1 && c.weekdays[0] === d) || rows.find((c) => !c.weekdays.length); return r ? (r[k] ?? "") : ""; };
-    return `<form class="panel form" data-pos="${p.id}">
-      <div class="row" style="justify-content:space-between"><h3>${esc(p.name)}</h3><button type="button" class="btn danger" data-del="${p.id}">Excluir função</button></div>
+    return `<div class="panel stack" style="gap:16px">
+      <div class="row" style="justify-content:space-between"><h3>${esc(p.name)} <span class="pill">${esc((REGIMES[p.work_regime] || REGIMES.custom).label)}</span></h3><button type="button" class="btn danger" data-del="${p.id}">Excluir função</button></div>
+      <form class="form" data-reg="${p.id}">
+        <div class="grid2">
+          <label>Regime de trabalho<select name="regime">${Object.entries(REGIMES).map(([k, r]) => `<option value="${k}" ${p.work_regime === k ? "selected" : ""}>${r.label}</option>`).join("")}</select></label>
+          <label>Fundamento (acordo, convenção ou cláusula)<input name="basis" maxlength="500" value="${esc(p.regime_basis || "")}" placeholder="Obrigatório no 12x36"></label>
+        </div>
+        <p class="small muted" data-reghelp>${esc((REGIMES[p.work_regime] || REGIMES.custom).help)}</p>
+        <div class="row"><button class="btn" type="submit">Salvar regime</button><span class="err"></span></div>
+      </form>
+    <form class="form" data-pos="${p.id}">
       <div class="scroll"><table class="cov"><thead><tr><th></th>${WD.map((d) => `<th class="small muted">${d}</th>`).join("")}</tr></thead><tbody>
         <tr><td class="small"><b>Mínimo</b></td>${WD.map((_, d) => `<td><input type="number" min="0" max="99" name="min${d}" value="${esc(val(d, "min_staff") || 0)}" aria-label="Mínimo ${WDL[d]}"></td>`).join("")}</tr>
         <tr><td class="small"><b>Máximo</b></td>${WD.map((_, d) => `<td><input type="number" min="0" max="99" name="max${d}" value="${esc(val(d, "max_staff"))}" placeholder="–" aria-label="Máximo ${WDL[d]}"></td>`).join("")}</tr>
@@ -287,7 +303,7 @@ async function renderPositions() {
       </tbody></table></div>
       <p class="small muted">Mínimo e máximo valem para o dia todo e contam só quem está presencialmente na unidade${shifts.length ? "; as linhas de turno dizem quantas pessoas precisam estar em cada turno" : ""}. Máximo é opcional.</p>
       <div class="row"><button class="btn pri" type="submit">Salvar cobertura</button><span class="err"></span></div>
-    </form>`;
+    </form></div>`;
   };
   shell("funcoes", `
   <section class="band"><div class="wrap stack">
@@ -386,6 +402,22 @@ async function renderPositions() {
       toast("Função excluída."); renderPositions();
     } catch (e) { toast(errMsg(e), true); }
   }));
+  $app.querySelectorAll("form[data-reg]").forEach((f) => {
+    f.elements.regime.onchange = () => { f.querySelector("[data-reghelp]").textContent = REGIMES[f.elements.regime.value].help; };
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const out = f.querySelector(".err"), btn = f.querySelector("[type=submit]");
+      out.textContent = "";
+      const regime = f.elements.regime.value, basis = f.elements.basis.value.trim();
+      if (regime === "12x36" && basis.length < 10) { out.textContent = "No 12x36, informe o fundamento: acordo individual escrito, convenção ou acordo coletivo (CLT art. 59-A)."; return; }
+      busy(btn, true);
+      try {
+        await q(sb.from("job_positions").update({ work_regime: regime, regime_basis: basis || null }).eq("id", f.dataset.reg));
+        toast(regime === "6x1" ? "Regime salvo. Atenção: a partir de 16/12/2026 a lei exige 2 folgas por semana." : "Regime salvo.");
+        renderPositions();
+      } catch (e) { out.textContent = errMsg(e); busy(btn, false); }
+    });
+  });
   $app.querySelectorAll("form[data-pos]").forEach((f) => f.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const pid = f.dataset.pos, fd = new FormData(f), btn = f.querySelector("[type=submit]"), out = f.querySelector(".err");
@@ -412,13 +444,25 @@ async function renderPositions() {
 
 // ---------------------------------------------------------------- equipe
 async function renderTeam() {
-  const [pos, team, abs, prefs, shifts, allowedRows] = await Promise.all([
+  const [pos, team, abs, prefs, shifts, allowedRows, restRules] = await Promise.all([
     getPositions(), getTeam(),
     q(sb.from("employee_absences").select("id,employee_id,type,start_date,end_date").eq("tenant_id", S.tenant.id).gte("end_date", addDays(today(), -60)).order("start_date")),
     q(sb.from("employee_preferences").select("employee_id,rest_weekdays").eq("tenant_id", S.tenant.id)),
     getShifts(),
     q(sb.from("employee_allowed_shifts").select("employee_id,shift_template_id").eq("tenant_id", S.tenant.id)),
+    q(sb.from("rest_day_rules").select("id,kind,weekdays,employee_id").eq("establishment_id", S.est.id).not("employee_id", "is", null)),
   ]);
+  const posById = Object.fromEntries(pos.map((p) => [p.id, p]));
+  const restOf = (id, kind) => restRules.filter((r) => r.employee_id === id && r.kind === kind).flatMap((r) => r.weekdays);
+  const daysTxt = (arr) => [...new Set(arr)].sort().map((d) => WD[d]).join(", ");
+  const restLabel = (id) => {
+    const parts = [];
+    const fx = restOf(id, "FIXED_REST"), no = restOf(id, "NO_REST"), pf = prefOf[id] || [];
+    if (fx.length) parts.push(`<span class="pill ok">fixa: ${daysTxt(fx)}</span>`);
+    if (pf.length) parts.push(`<span class="pill">prefere: ${daysTxt(pf)}</span>`);
+    if (no.length) parts.push(`<span class="pill bad">não folga: ${daysTxt(no)}</span>`);
+    return parts.join(" ") || "–";
+  };
   const posName = Object.fromEntries(pos.map((p) => [p.id, p.name]));
   const shiftName = Object.fromEntries(shifts.map((x) => [x.id, x.name]));
   const allowedOf = {};
@@ -447,26 +491,27 @@ async function renderTeam() {
         <label>Nome<input name="name" required></label>
         <label>Função<select name="pos" required>${posOpts}</select></label>
         <label>Horas por dia<input name="hours" type="number" min="1" max="12" step="0.25" value="8" required></label>
-        <label>Dias de trabalho por semana<input name="days" type="number" min="1" max="7" value="5" required></label>
+        <label>Dias de trabalho por semana<input name="days" type="number" min="1" max="7" value="5" required><span class="small muted" style="font-weight:400" data-daysnote></span></label>
         <label>Data de admissão<input name="start" type="date" value="${today()}" required></label>
         <label>Matrícula (opcional)<input name="code" placeholder="gerada se vazia"></label>
       </div>
-      <label>Prefere folgar em (opcional)${wdChecks("pref")}</label>
+      <label>Folga fixa (obrigatória, opcional)${wdChecks("fix")}</label>
+      <label>Prefere folgar em (desejo, opcional)${wdChecks("pref")}</label>
       ${shifts.length ? `<label>Turnos que pode fazer${shiftChecks("sh")}<span class="small muted" style="font-weight:400">Marque 1 para turno fixo, vários para rodízio, nenhum para qualquer turno. Turnos maiores que as horas por dia do contrato nunca são usados para a pessoa.</span></label>` : ""}
       ${hasRemote ? remoteFields() : ""}
       <div class="row"><button class="btn pri" type="submit">Adicionar</button><span class="err"></span></div>
     </form>`}
   </div></section>
   <section class="sec"><div class="wrap stack">
-    ${team.length ? `<div class="scroll"><table class="list"><thead><tr><th>Nome</th><th>Função</th><th>Jornada</th><th>Admissão</th>${shifts.length ? "<th>Turno</th>" : ""}<th>Prefere folgar</th><th>Ausências</th><th></th></tr></thead><tbody>
+    ${team.length ? `<div class="scroll"><table class="list"><thead><tr><th>Nome</th><th>Função</th><th>Jornada</th><th>Admissão</th>${shifts.length ? "<th>Turno</th>" : ""}<th>Folgas</th><th>Ausências</th><th></th></tr></thead><tbody>
       ${team.map((e) => {
         const a = abs.filter((x) => x.employee_id === e.id);
         return `<tr><td data-l="Nome"><b>${esc(e.full_name)}</b><br><span class="small muted">${esc(e.employee_code)}</span></td>
           <td data-l="Função">${esc(posName[e.contract.job_position_id] || "")}</td>
-          <td data-l="Jornada" class="num">${(e.contract.daily_minutes / 60).toLocaleString("pt-BR")}h × ${e.contract.work_days_per_week} dias${remoteLabel(e.contract)}</td>
+          <td data-l="Jornada" class="num">${(e.contract.daily_minutes / 60).toLocaleString("pt-BR")}h · ${esc(posById[e.contract.job_position_id] && posById[e.contract.job_position_id].work_regime !== "custom" ? REGIMES[posById[e.contract.job_position_id].work_regime].label : `${e.contract.work_days_per_week} dias/sem`)}${remoteLabel(e.contract)}</td>
           <td data-l="Admissão" class="num">${br(e.contract.start_date)}</td>
           ${shifts.length ? `<td data-l="Turno">${shiftLabel(e.id)}</td>` : ""}
-          <td data-l="Prefere folgar">${(prefOf[e.id] || []).map((d) => WD[d]).join(", ") || "–"}</td>
+          <td data-l="Folgas">${restLabel(e.id)}</td>
           <td data-l="Ausências">${a.map((x) => `<span class="pill">${ABS[x.type]} ${br(x.start_date)}–${br(x.end_date)} <button class="btn ghost" style="min-height:28px;padding:0 6px" data-delabs="${x.id}" aria-label="Remover ausência">×</button></span>`).join(" ") || "–"}</td>
           <td><button class="btn danger" data-off="${e.id}">Desligar</button></td></tr>`;
       }).join("")}</tbody></table></div>` : `<div class="empty">Ninguém cadastrado ainda.</div>`}
@@ -478,17 +523,19 @@ async function renderTeam() {
         <div class="grid2"><label>Início<input name="s" type="date" required></label><label>Fim<input name="e" type="date" required></label></div>
         <div class="row"><button class="btn pri" type="submit">Registrar</button><span class="err"></span></div>
       </form>
-      <form id="f-pref" class="panel form"><h3>Preferência de folga</h3>
+      <form id="f-rest" class="panel form"><h3>Folgas da pessoa</h3>
         <label>Pessoa<select name="emp">${empOpts}</select></label>
-        <label>Prefere folgar em${wdChecks("pref")}</label>
-        <p class="small muted">É um desejo, não uma regra: o sistema atende quando dá e avisa quando não dá.</p>
+        <label>Folga fixa: obrigatória, sempre nesses dias${wdChecks("fix")}</label>
+        <label>Não pode folgar: obrigatório trabalhar nesses dias${wdChecks("no")}</label>
+        <label>Prefere folgar: desejo, atendido quando possível${wdChecks("pref")}</label>
+        <p class="small muted">Na escala, folga fixa aparece como <b>FF</b>, preferência atendida como <b>FP</b> e folga comum como <b>F</b>.</p>
         <div class="row"><button class="btn pri" type="submit">Salvar</button><span class="err"></span></div>
       </form>
       <form id="f-job" class="panel form"><h3>Jornada e trabalho híbrido</h3>
         <label>Pessoa<select name="emp" id="job-emp">${empOpts}</select></label>
         <div class="grid2">
           <label>Horas por dia<input name="hours" type="number" min="1" max="12" step="0.25" required></label>
-          <label>Dias de trabalho por semana<input name="days" type="number" min="1" max="7" required></label>
+          <label>Dias de trabalho por semana<input name="days" type="number" min="1" max="7" required><span class="small muted" style="font-weight:400" data-daysnote></span></label>
         </div>
         ${hasRemote ? remoteFields() : `<p class="small muted">Para trabalho híbrido, crie um turno marcado como remoto em Funções e turnos.</p>`}
         <p class="small muted">Jornada reduzida (ex.: mães, acordos) ou estágio: diminua as horas por dia aqui. Para limitar também as horas por semana, crie uma regra para a pessoa em Regras.</p>
@@ -502,7 +549,14 @@ async function renderTeam() {
       </form>` : ""}
     </div>
     <form id="f-csv" class="panel form"><h3>Importar planilha (CSV)</h3>
-      <p class="small muted">Colunas na ordem: <b>nome; função; horas por dia; dias por semana; admissão (dd/mm/aaaa)</b>. A função precisa existir com o mesmo nome. Separador ; ou ,</p>
+      <p class="small muted">Use uma linha por pessoa, com as colunas nesta ordem:</p>
+      <ol class="small" style="margin:0;padding-left:20px">
+        <li><b>nome</b></li><li><b>função</b>: igual ao nome cadastrado em Funções e turnos</li>
+        <li><b>horas por dia</b>: ex. 8 ou 6</li><li><b>dias por semana</b>: só usado no regime personalizado</li>
+        <li><b>admissão</b>: dd/mm/aaaa</li>
+      </ol>
+      <p class="small muted">Separe as colunas com ponto e vírgula (;) ou vírgula (,). A primeira linha pode ser o cabeçalho.</p>
+      <div class="row"><button type="button" class="btn ghost" id="csv-model">Baixar planilha modelo</button></div>
       <input type="file" name="file" accept=".csv,text/csv" required>
       <div class="row"><button class="btn pri" type="submit">Importar</button><span class="err"></span></div>
       <div id="csv-out"></div>
@@ -516,6 +570,15 @@ async function renderTeam() {
       await q(sb.from("employment_contracts").insert({ tenant_id: S.tenant.id, employee_id: emp.id, establishment_id: S.est.id, job_position_id: posId, start_date: start, daily_minutes: Math.round(hours * 60), work_days_per_week: days }));
     } catch (e) { await sb.from("employees").delete().eq("id", emp.id); throw e; }
     return emp.id;
+  };
+  const saveRest = async (empId, fix, no) => {
+    const both = fix.filter((d) => no.includes(d));
+    if (both.length) throw new Error(`${WDL[both[0]]} está como folga fixa e como "não pode folgar" ao mesmo tempo.`);
+    await q(sb.from("rest_day_rules").delete().eq("employee_id", empId).eq("establishment_id", S.est.id));
+    const rows = [];
+    if (fix.length) rows.push({ tenant_id: S.tenant.id, establishment_id: S.est.id, kind: "FIXED_REST", weekdays: fix, employee_id: empId, created_by: S.session.user.id });
+    if (no.length) rows.push({ tenant_id: S.tenant.id, establishment_id: S.est.id, kind: "NO_REST", weekdays: no, employee_id: empId, created_by: S.session.user.id });
+    if (rows.length) await q(sb.from("rest_day_rules").insert(rows));
   };
   const savePref = async (empId, wds) => {
     if (!wds.length) { await q(sb.from("employee_preferences").delete().eq("employee_id", empId)); return; }
@@ -543,16 +606,18 @@ async function renderTeam() {
   if (jobForm) { jobForm.elements.emp.onchange = fillJob; fillJob(); }
   onSubmit("f-job", async (fd) => {
     const e = team.find((x) => x.id === fd.get("emp"));
-    const upd = { daily_minutes: Math.round(+fd.get("hours") * 60), work_days_per_week: +fd.get("days") };
+    const upd = { daily_minutes: Math.round(+fd.get("hours") * 60), work_days_per_week: +(fd.get("days") || jobForm.elements.days.value || 5) };
     if (jobForm.elements.rmin) Object.assign(upd, readRemote(fd));
     await q(sb.from("employment_contracts").update(upd).eq("id", e.contract.id));
     toast("Jornada atualizada. Vale para as próximas escalas geradas."); renderTeam();
   });
   onSubmit("f-esh", async (fd) => { await saveShifts(fd.get("emp"), fd.getAll("sh")); toast("Turnos salvos."); renderTeam(); });
   onSubmit("f-emp", async (fd) => {
-    const id = await addEmployee({ name: fd.get("name").trim(), posId: fd.get("pos"), hours: +fd.get("hours"), days: +fd.get("days"), start: fd.get("start"), code: fd.get("code").trim() });
+    const id = await addEmployee({ name: fd.get("name").trim(), posId: fd.get("pos"), hours: +fd.get("hours"), days: +(fd.get("days") || empForm.elements.days.value || 5), start: fd.get("start"), code: fd.get("code").trim() });
     const wds = fd.getAll("pref").map(Number);
     if (wds.length) await savePref(id, wds);
+    const fx = fd.getAll("fix").map(Number);
+    if (fx.length) await saveRest(id, fx, []);
     const shs = fd.getAll("sh");
     if (shs.length) await saveShifts(id, shs);
     if (hasRemote) {
@@ -567,7 +632,46 @@ async function renderTeam() {
     await q(sb.from("employee_absences").insert({ tenant_id: S.tenant.id, employee_id: fd.get("emp"), type: fd.get("type"), start_date: fd.get("s"), end_date: fd.get("e") }));
     toast("Ausência registrada."); renderTeam();
   });
-  onSubmit("f-pref", async (fd) => { await savePref(fd.get("emp"), fd.getAll("pref").map(Number)); toast("Preferência salva."); renderTeam(); });
+  const restForm = document.getElementById("f-rest");
+  const fillRest = () => {
+    const id = restForm.elements.emp.value;
+    const sets = { fix: restOf(id, "FIXED_REST"), no: restOf(id, "NO_REST"), pref: prefOf[id] || [] };
+    restForm.querySelectorAll("input[type=checkbox]").forEach((c) => { c.checked = (sets[c.name] || []).includes(+c.value); });
+  };
+  if (restForm) { restForm.elements.emp.onchange = fillRest; fillRest(); }
+  onSubmit("f-rest", async (fd) => {
+    const emp = fd.get("emp");
+    await saveRest(emp, fd.getAll("fix").map(Number), fd.getAll("no").map(Number));
+    await savePref(emp, fd.getAll("pref").map(Number));
+    toast("Folgas salvas."); renderTeam();
+  });
+  // dias por semana só valem no regime personalizado
+  const syncDays = (form, posId) => {
+    if (!form) return;
+    const p = posById[posId], r = REGIMES[(p && p.work_regime) || "custom"];
+    const inp = form.elements.days, note = form.querySelector("[data-daysnote]");
+    if (p && p.work_regime !== "custom") {
+      if (r.days) inp.value = r.days;
+      inp.disabled = true;
+      note.textContent = `Definido pelo regime ${r.label} da função.`;
+    } else { inp.disabled = false; note.textContent = ""; }
+  };
+  const empForm = document.getElementById("f-emp");
+  if (empForm) { empForm.elements.pos.onchange = () => syncDays(empForm, empForm.elements.pos.value); syncDays(empForm, empForm.elements.pos.value); }
+  if (jobForm) {
+    const prevFill = jobForm.elements.emp.onchange;
+    jobForm.elements.emp.onchange = () => { prevFill(); const e = team.find((x) => x.id === jobForm.elements.emp.value); syncDays(jobForm, e && e.contract.job_position_id); };
+    jobForm.elements.emp.onchange();
+  }
+  const model = document.getElementById("csv-model");
+  if (model) model.onclick = () => {
+    const ex = pos[0] ? pos[0].name : "Caixa";
+    const csv = "\uFEFFnome;função;horas por dia;dias por semana;admissão\n" + `Maria Silva;${ex};8;5;01/12/2026\nJoão Souza;${ex};6;5;15/11/2026\n`;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = "modelo-equipe-shiftflow.csv";
+    document.body.appendChild(a); a.click(); a.remove();
+  };
   onSubmit("f-csv", async (fd) => {
     const text = await fd.get("file").text();
     const byName = Object.fromEntries(pos.map((p) => [p.name.trim().toLowerCase(), p.id]));
@@ -688,7 +792,7 @@ async function scheduleView(per, g) {
   const [snapRow, assigns, issues] = await Promise.all([
     q(sb.from("schedule_generations").select("input_snapshot").eq("id", g.id).single()),
     fetchAll(() => sb.from("schedule_assignments").select("employee_id,work_date,type,shift_template_id").eq("generation_id", g.id).order("work_date")),
-    q(sb.from("validation_issues").select("code,severity,message").eq("generation_id", g.id)),
+    q(sb.from("validation_issues").select("code,severity,message,employee_id,dates").eq("generation_id", g.id)),
   ]);
   const snap = snapRow.input_snapshot || { employees: [] };
   const [pos, shifts] = await Promise.all([getPositions(), getShifts(true)]);
@@ -700,6 +804,17 @@ async function scheduleView(per, g) {
   const A = {}; assigns.forEach((a) => (A[a.employee_id + a.work_date] = a.type));
   const emps = [...snap.employees].sort((a, b) => (a.position_id + a.name).localeCompare(b.position_id + b.name, "pt-BR"));
   const sym = { WORK: ["", "T"], REST: ["F", "F"], ABSENCE: ["A", ""], OFF_CONTRACT: ["O", ""], HOLIDAY: ["H", "H"] };
+  // folga fixa (regra da pessoa vale mais que a da função) e preferência, a partir do snapshot congelado
+  const rdr = snap.rest_day_rules || [];
+  const fixedRest = (e, d) => {
+    const wd = wdOf(d);
+    const own = rdr.filter((r) => r.employee_id === e.id && r.weekdays.includes(wd));
+    const rules = own.length ? own : rdr.filter((r) => r.position_id && r.position_id === e.position_id && r.weekdays.includes(wd));
+    return rules.some((r) => r.kind === "FIXED_REST");
+  };
+  const preferred = (e, d) => { const p = e.preferences || {}; return (p.rest_weekdays || []).includes(wdOf(d)) || (p.rest_dates || []).includes(d); };
+  const excess = issues.filter((i) => i.code === "EXCESS_REST");
+  const excessDays = new Set(excess.flatMap((i) => (i.dates || []).map((d) => i.employee_id + d)));
   let last = "", rows = "";
   emps.forEach((e) => {
     if (e.position_id !== last) { last = e.position_id; rows += `<tr class="grp"><td colspan="${days.length + 3}">${esc(posName[e.position_id] || e.position_id)}</td></tr>`; }
@@ -708,6 +823,11 @@ async function scheduleView(per, g) {
       let [cls, txt] = sym[t] || ["O", "?"];
       let tip = `${e.name} ${br(d)}`;
       if (sh) { txt = AB[sid]; tip += ` · ${sh.name} ${hhmm(sh.start_time)}–${hhmm(sh.end_time)}${sh.remote ? " (remoto)" : ""}`; if (sh.remote) cls += " R"; else if (shiftInfo(sh).isNight) cls += " N"; }
+      if (t === "REST") {
+        if (fixedRest(e, d)) { txt = "FF"; cls += " FX"; tip += " · folga fixa"; }
+        else if (preferred(e, d)) { txt = "FP"; tip += " · folga preferida atendida"; }
+        if (excessDays.has(e.id + d)) { cls += " EX"; tip += " · semana com folgas além do regime"; }
+      }
       return `<td><div class="c ${cls} ${wdOf(d) === 6 ? "sun" : ""}" title="${esc(tip)}">${esc(txt)}</div></td>`;
     }).join("");
     const rest = days.filter((d) => A[e.id + d] === "REST").length, sun = days.filter((d) => wdOf(d) === 6 && A[e.id + d] === "WORK").length;
@@ -716,12 +836,20 @@ async function scheduleView(per, g) {
   const order = { ERROR: 0, WARNING: 1, INFO: 2 }, LBL = { ERROR: "Erro", WARNING: "Aviso", INFO: "Info" };
   issues.sort((a, b) => order[a.severity] - order[b.severity]);
   const nErr = issues.filter((i) => i.severity === "ERROR").length;
+  const extraOf = (i) => { const m = /, (\d+) a mais/.exec(i.message); return m ? +m[1] : 1; };
+  const byPerson = {};
+  excess.forEach((i) => { const e = emps.find((x) => x.id === i.employee_id); if (!e) return; (byPerson[e.name] ||= { n: 0, causes: new Set() }); byPerson[e.name].n += extraOf(i); byPerson[e.name].causes.add((i.message.split("Causa provável: ")[1] || "").trim()); });
+  const excessBox = Object.keys(byPerson).length ? `<div class="panel" style="border-color:var(--claret)">
+      <h3 style="margin-bottom:6px">Folgas além do necessário</h3>
+      <p class="small muted" style="margin-top:0">Essas pessoas ficaram com mais folgas do que o regime pede. Os dias aparecem com contorno vermelho na escala.</p>
+      <ul class="iss">${Object.entries(byPerson).sort((a, b) => b[1].n - a[1].n).map(([name, v]) => `<li><span class="tag WARNING">+${v.n}</span><span><b>${esc(name)}</b>: ${v.n} folga(s) a mais no período. ${esc([...v.causes][0] || "")}</span></li>`).join("")}</ul>
+    </div>` : "";
   const verdict = g.solver_status === "INFEASIBLE"
     ? `<div class="panel"><p class="err">Não existe escala que cumpra todas as regras com a equipe e a cobertura atuais.</p><p class="small">Veja abaixo onde falta gente. Ajuste a cobertura, contrate ou mude férias e gere de novo. A grade mostra só um rascunho para referência e não pode ser aprovada.</p></div>`
     : nErr ? `<div class="panel"><p class="err">${nErr} erro(s) encontrados pelo validador.</p></div>`
     : `<div class="panel"><b style="color:var(--teal)">✓ Escala sem erros:</b> folgas, horas, dias seguidos, domingos e cobertura conferidos.</div>`;
-  return `${verdict}
-    <div class="legend"><span><i style="background:var(--work)"></i>Trabalho</span><span><i style="background:var(--teal)"></i>Folga</span><span><i style="background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)"></i>Ausência</span><span><i style="border:1px dashed var(--line)"></i>Fora do contrato</span><span><i style="background:var(--band);outline:1px solid var(--line)"></i>Feriado (fechado)</span>${shifts.filter((x) => assigns.some((a) => a.shift_template_id === x.id)).map((x) => `<span><b>${esc(AB[x.id])}</b> = ${esc(x.name)} ${hhmm(x.start_time)}–${hhmm(x.end_time)}${x.remote ? " (remoto)" : ""}</span>`).join("")}</div>
+  return `${verdict}${excessBox}
+    <div class="legend"><span><i style="background:var(--work)"></i>Trabalho</span><span><i style="background:var(--teal)"></i>F = folga</span><span><b>FF</b> = folga fixa</span><span><b>FP</b> = folga preferida atendida</span><span><i style="background:var(--teal);outline:2px solid var(--claret)"></i>Folga além do regime</span><span><i style="background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)"></i>Ausência</span><span><i style="border:1px dashed var(--line)"></i>Fora do contrato</span><span><i style="background:var(--band);outline:1px solid var(--line)"></i>Feriado (fechado)</span>${shifts.filter((x) => assigns.some((a) => a.shift_template_id === x.id)).map((x) => `<span><b>${esc(AB[x.id])}</b> = ${esc(x.name)} ${hhmm(x.start_time)}–${hhmm(x.end_time)}${x.remote ? " (remoto)" : ""}</span>`).join("")}</div>
     <div class="scroll"><table class="grid"><thead><tr><th class="nm">Pessoa</th>${days.map((d) => `<th class="${wdOf(d) === 6 ? "sun" : ""}">${WD[wdOf(d)]}<br>${parse(d).getDate()}</th>`).join("")}<th>Folgas</th><th>Dom.</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="panel"><h3 style="margin-bottom:10px">Ocorrências</h3>${issues.length ? `<ul class="iss">${issues.map((i) => `<li><span class="tag ${i.severity}">${LBL[i.severity]}</span><span>${esc(i.message)}</span></li>`).join("")}</ul>` : `<p class="muted">Nenhuma.</p>`}</div>`;
 }

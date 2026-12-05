@@ -74,6 +74,19 @@
 - Trabalho híbrido: turno marcado como remoto não conta na cobertura presencial do dia;
   por pessoa, mínimo (desejável) e máximo (obrigatório) de dias remotos por semana.
 
+## Regimes, folgas e alertas (05/12/2026)
+- Regime por função: 5x2 (5 dias), 6x1 (6 dias), 12x36 (alterna trabalho/folga, turno até 12h)
+  e personalizado (dias por pessoa). Funções existentes ficaram como 5x2.
+- 6x1 a partir de 16/12/2026: aviso, e a escala respeita as 2 folgas da EC 141. Manter 6x1
+  exige norma coletiva com compensação (cadastrar exceção em Regras). Compensação mensal
+  (2 folgas/semana na média do mês) ainda não é calculada.
+- 12x36: exige fundamento (CLT art. 59-A); descanso semanal embutido, sem limite semanal
+  de horas no motor; domingo continua valendo. A validar: feriados no 12x36 e média mensal.
+- Folga em excesso (mais folgas que o regime) vira aviso EXCESS_REST com causa provável:
+  máximo de pessoas por dia/turno, nenhum turno cabe na jornada ou outras regras.
+- Folgas da pessoa num só lugar: fixa (obrigatória), não pode folgar (obrigatório) e
+  preferida (desejo). Na grade: FF = fixa, FP = preferida atendida, F = comum.
+
 ## Próximas regras (não feitas ainda)
 - Grupos/equipes fixos e dinâmicos.
 - Cobertura específica para feriados abertos (hoje vale a cobertura do dia da semana).

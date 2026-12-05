@@ -10,23 +10,27 @@ function makeDb() {
   const db = {
     tenant_memberships: [{ role: "owner", tenant_id: T, user_id: U, tenants: { name: "Mercado Teste" } }],
     establishments: [{ id: E, tenant_id: T, name: "Loja Centro", timezone: "America/Sao_Paulo", week_start: 0, created_at: "1" }],
-    job_positions: [{ id: "p1", tenant_id: T, code: "caixa", name: "Caixa" }],
+    job_positions: [{ id: "p1", tenant_id: T, code: "caixa", name: "Caixa", work_regime: "5x2", regime_basis: null }],
     coverage_requirements: [{ id: "c1", establishment_id: E, job_position_id: "p1", min_staff: 1, max_staff: null, weekdays: [0], specific_date: null }],
     employees: [{ id: "e1", tenant_id: T, employee_code: "001", full_name: "Ana <b>", active: true }],
     employment_contracts: [{ id: "k1", employee_id: "e1", establishment_id: E, job_position_id: "p1", start_date: "2026-01-01", end_date: null, daily_minutes: 480, work_days_per_week: 5 }],
     employee_absences: [], employee_preferences: [],
     schedule_periods: [{ id: "per1", establishment_id: E, start_date: "2026-12-14", end_date: "2026-12-20", status: "DRAFT", created_at: "1" }],
     schedule_generations: [{ id: "g1", period_id: "per1", number: 1, status: "DONE", solver_status: "OPTIMAL", publishable: true, approved_at: null, created_at: "2026-12-04T10:00:00Z",
-      input_snapshot: { employees: [{ id: "e1", name: "Ana <b>", position_id: "caixa" }] } }],
+      input_snapshot: { employees: [{ id: "e1", name: "Ana <b>", position_id: "caixa", preferences: { rest_weekdays: [5] } }],
+        rest_day_rules: [{ kind: "FIXED_REST", weekdays: [6], employee_id: "e1" }] } }],
     schedule_publications: [],
     schedule_assignments: ["14","15","16","17","18","19","20"].map((d, i) => ({ employee_id: "e1", generation_id: "g1", work_date: `2026-12-${d}`, type: i > 4 ? "REST" : "WORK", shift_template_id: i > 4 ? null : (i === 4 ? "s2" : "s1") })),
-    validation_issues: [{ generation_id: "g1", code: "PREFERENCE_UNMET", severity: "WARNING", message: "Aviso <i>teste</i>" }],
+    validation_issues: [{ generation_id: "g1", code: "PREFERENCE_UNMET", severity: "WARNING", message: "Aviso <i>teste</i>" },
+      { generation_id: "g1", code: "EXCESS_REST", severity: "WARNING", employee_id: "e1", dates: ["2026-12-19", "2026-12-20"],
+        message: "Ana <b>: 4 folga(s) na semana de 14/12/2026, 2 a mais do que o regime 5x2 pede. Causa provável: o máximo de pessoas de caixa já estava preenchido em 19/12." }],
     rule_versions: [
       { id: "r1", tenant_id: T, rule_type: "MAX_WEEKLY_HOURS", params: { hours: 42 }, effective_from: "2026-12-16", effective_to: "2027-12-15", source_ref: "EC 141", status: "APPROVED", scope_job_position_id: null },
       { id: "r2", tenant_id: T, rule_type: "MIN_REST_DAYS_PER_WEEK", params: { days: 2 }, effective_from: "2026-12-16", effective_to: null, source_ref: "EC 141 <script>", status: "APPROVED", scope_job_position_id: null },
       { id: "r3", tenant_id: T, rule_type: "MAX_DAILY_HOURS", params: { hours: 9 }, effective_from: "2027-01-01", effective_to: null, source_ref: null, status: "DRAFT", scope_job_position_id: "p1" },
     ],
-    rest_day_rules: [{ id: "d1", establishment_id: E, kind: "NO_REST", weekdays: [5], job_position_id: "p1", employee_id: null }],
+    rest_day_rules: [{ id: "d1", establishment_id: E, kind: "NO_REST", weekdays: [5], job_position_id: "p1", employee_id: null },
+      { id: "d2", establishment_id: E, kind: "FIXED_REST", weekdays: [6], job_position_id: null, employee_id: "e1" }],
     holidays: [{ id: "h1", establishment_id: E, date: "2026-12-25", name: "Natal", closed: true }],
     shift_templates: [
       { id: "s1", establishment_id: E, code: "manha", abbr: "M", remote: false, name: "Manhã", start_time: "06:00:00", end_time: "14:20:00", break_minutes: 60, active: true },
@@ -40,6 +44,7 @@ function makeDb() {
     constructor(t) { this.t = t; this.f = []; this.op = "select"; this.r = null; this.one = false; }
     select() { return this; } order() { return this; } limit() { return this; } range() { return this; }
     eq(k, v) { this.f.push((r) => r[k] === v); return this; }
+    not(k, op, v) { this.f.push((r) => (op === "is" && v === null ? r[k] != null : r[k] !== v)); return this; }
     neq(k, v) { this.f.push((r) => r[k] !== v); return this; }
     gte(k, v) { this.f.push((r) => r[k] >= v); return this; }
     is(k, v) { this.f.push((r) => (r[k] ?? null) === v); return this; }
@@ -122,6 +127,10 @@ async function run(loggedIn, hash) {
   t = await run(true, "#periodo/per1");
   check("grade da escala", t.w.document.querySelectorAll(".c").length === 7);
   check("folgas em teal", t.w.document.querySelectorAll(".c.F").length === 2);
+  check("folga fixa FF no domingo", [...t.w.document.querySelectorAll(".c.FX")].map((c) => c.textContent).join() === "FF");
+  check("folga preferida FP no sábado", [...t.w.document.querySelectorAll(".c.F")].some((c) => c.textContent === "FP"));
+  check("folgas em excesso contornadas", t.w.document.querySelectorAll(".c.EX").length === 2);
+  check("quadro de folgas além do necessário", t.text().includes("Folgas além do necessário") && t.text().includes("+2") && t.text().includes("máximo de pessoas de caixa"));
   check("nome escapado na grade", t.html().includes("Ana &lt;b&gt;") && t.w.document.querySelectorAll(".grid b").length === 0);
   check("ocorrência escapada", t.html().includes("&lt;i&gt;teste"));
   check("aprovar habilitado", !t.w.document.getElementById("approve").disabled);
@@ -131,7 +140,7 @@ async function run(loggedIn, hash) {
   check("sem erros JS (período)", !t.errors.length);
 
   t = await run(true, "#equipe");
-  check("equipe lista pessoa", t.text().includes("8h × 5 dias"));
+  check("equipe lista pessoa", t.text().includes("8h · 5x2"));
   const fe = t.w.document.getElementById("f-emp");
   fe.elements.name.value = "Bruno"; fe.querySelector('[name=pref][value="6"]').checked = true;
   fe.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
@@ -154,6 +163,18 @@ async function run(loggedIn, hash) {
   check("noite destacada", t.w.document.querySelectorAll(".c.N").length === 1 && t.w.document.querySelector(".c.N").textContent === "N");
   check("legenda de turnos", t.text().includes("Manhã 06:00–14:20"));
 
+  t = await run(true, "#funcoes");
+  const freg = t.w.document.querySelector("form[data-reg]");
+  check("regime aparece na função", freg && freg.elements.regime.value === "5x2" && t.text().includes("5 dias de trabalho"));
+  freg.elements.regime.value = "12x36"; freg.elements.regime.dispatchEvent(new t.w.Event("change"));
+  freg.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 50));
+  check("12x36 sem fundamento é recusado", freg.querySelector(".err").textContent.includes("59-A") && !t.mock.calls.some((c) => c[0] === "update" && c[1] === "job_positions"));
+  freg.elements.basis.value = "Acordo coletivo 2026, cláusula 3ª";
+  freg.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 50));
+  const ru = t.mock.calls.find((c) => c[0] === "update" && c[1] === "job_positions");
+  check("salva regime 12x36 com fundamento", ru && ru[2].work_regime === "12x36" && ru[2].regime_basis.includes("cláusula"));
   t = await run(true, "#funcoes");
   check("turnos listados com hora noturna", t.text().includes("22:00 às 06:00 (dia seguinte)") && t.text().includes("8h") && t.text().includes("noturno"));
   check("linhas de cobertura por turno", !!t.w.document.querySelector('[name="s_s1_0"]') && !!t.w.document.querySelector('[name="s_s2_6"]'));
@@ -192,6 +213,24 @@ async function run(loggedIn, hash) {
 
   t = await run(true, "#equipe");
   check("equipe mostra turno fixo", t.text().includes("Fixo: Manhã"));
+  check("equipe mostra regime e folgas", t.text().includes("8h · 5x2") && t.text().includes("fixa: dom"));
+  check("dias por semana travados pelo regime", t.w.document.getElementById("f-emp").elements.days.disabled === true);
+  const fr3 = t.w.document.getElementById("f-rest");
+  check("folgas da pessoa pré-preenchidas", fr3.querySelector('[name=fix][value="6"]').checked);
+  fr3.querySelector('[name=no][value="6"]').checked = true;
+  fr3.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  check("recusa fixa e não-pode no mesmo dia", fr3.querySelector(".err").textContent.includes("Domingo"));
+  fr3.querySelector('[name=no][value="6"]').checked = false;
+  fr3.querySelector('[name=no][value="4"]').checked = true;
+  fr3.querySelector('[name=pref][value="2"]').checked = true;
+  fr3.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  const rdIns = t.mock.calls.filter((c) => c[0] === "insert" && c[1] === "rest_day_rules").pop();
+  check("salva folga fixa e não-pode separadas", rdIns && rdIns[2].length === 2 && rdIns[2].some((r) => r.kind === "FIXED_REST" && r.weekdays.includes(6)) && rdIns[2].some((r) => r.kind === "NO_REST" && r.weekdays.includes(4)));
+  check("salva preferência separada", t.mock.calls.some((c) => c[0] === "insert" && c[1] === "employee_preferences"));
+  t = await run(true, "#equipe");
+  check("CSV com instruções e modelo", t.text().includes("Baixar planilha modelo") && t.text().includes("ponto e vírgula"));
   const fj = t.w.document.getElementById("f-job");
   check("jornada preenchida", fj.elements.hours.value === "8" && fj.elements.days.value === "5");
   fj.elements.hours.value = "6"; fj.elements.rmin.value = "1"; fj.elements.rmax.value = "2";

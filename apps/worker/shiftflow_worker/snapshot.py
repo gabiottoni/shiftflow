@@ -36,8 +36,10 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
     start, end = period["start_date"], period["end_date"]
     period_tz = period["timezone"]
 
-    cur.execute("select id, code from public.job_positions where tenant_id = %s", (tenant,))
-    pos_code = {r["id"]: r["code"] for r in cur.fetchall()}
+    cur.execute("select id, code, work_regime from public.job_positions where tenant_id = %s", (tenant,))
+    pos_rows = cur.fetchall()
+    pos_code = {r["id"]: r["code"] for r in pos_rows}
+    pos_regime = {r["id"]: r["work_regime"] for r in pos_rows}
 
     # ---- turnos ativos da unidade (código estável como id no motor)
     cur.execute(
@@ -98,6 +100,7 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
             "id": eid,
             "name": r["full_name"],
             "position_id": pos_code[r["job_position_id"]],
+            "regime": pos_regime.get(r["job_position_id"], "custom"),
             "contract_start": r["start_date"].isoformat(),
             "contract_end": r["end_date"].isoformat() if r["end_date"] else None,
             "daily_hours": r["daily_minutes"] / 60,

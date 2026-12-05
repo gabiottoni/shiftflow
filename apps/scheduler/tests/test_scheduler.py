@@ -661,3 +661,75 @@ def test_validator_flags_too_many_remote_days():
 def test_invalid_remote_range_rejected():
     with pytest.raises(ValueError):
         make_input(employees=[{"id": "e0", "name": "A", "position_id": "caixa", "remote_days_min": 3, "remote_days_max": 1}])
+
+
+# ---------------------------------------------------------------- regimes e folga em excesso
+
+
+def test_regime_5x2_sets_five_work_days():
+    inp = make_input(n_emps=6, coverage=[{"position_id": "caixa", "min": 1}],
+                     employees=[{"id": f"e{i}", "name": f"P{i}", "position_id": "caixa", "regime": "5x2",
+                                 "work_days_per_week": 3} for i in range(6)])
+    assert all(e.work_days_per_week == 5 for e in inp.employees)
+    res = generate(inp)
+    g = grid(res)
+    for e in inp.employees:
+        assert sum(g[(e.id, d)] == DayType.WORK for d in inp.period_days()[:7]) == 5
+
+
+def test_6x1_after_ec141_warns_and_gives_two_rests():
+    inp = make_input(n_emps=5, start="2027-02-01", coverage=[{"position_id": "caixa", "min": 1}],
+                     employees=[{"id": f"e{i}", "name": f"P{i}", "position_id": "caixa", "regime": "6x1"} for i in range(5)])
+    res = generate(inp)
+    assert res.publishable
+    assert any(i.code == "REGIME_6X1_LAW" for i in res.issues)
+    g = grid(res)
+    for e in inp.employees:
+        assert sum(g[(e.id, d)] == DayType.REST for d in inp.period_days()[:7]) >= 2
+
+
+def test_6x1_before_ec141_works_six_days():
+    rules = [{"id": "dsr1", "rule_type": "MIN_REST_DAYS_PER_WEEK", "params": {"days": 1}, "effective_from": "2026-01-01"},
+             {"id": "h44", "rule_type": "MAX_WEEKLY_HOURS", "params": {"hours": 48}, "effective_from": "2026-01-01"}]
+    inp = make_input(n_emps=4, start="2026-11-02", rules=rules, coverage=[{"position_id": "caixa", "min": 1}],
+                     employees=[{"id": f"e{i}", "name": f"P{i}", "position_id": "caixa", "regime": "6x1"} for i in range(4)])
+    res = generate(inp)
+    g = grid(res)
+    assert not any(i.code == "REGIME_6X1_LAW" for i in res.issues)
+    for e in inp.employees:
+        assert sum(g[(e.id, d)] == DayType.WORK for d in inp.period_days()[:7]) == 6
+
+
+def test_12x36_alternates_with_12h_shift():
+    shifts = [{"id": "d12", "abbr": "D", "name": "Diurno 12h", "start": "07:00", "end": "19:00", "break_minutes": 60},
+              {"id": "n12", "abbr": "N", "name": "Noturno 12h", "start": "19:00", "end": "07:00", "break_minutes": 60}]
+    emps = [{"id": f"e{i}", "name": f"P{i}", "position_id": "vig", "regime": "12x36", "daily_hours": 12} for i in range(4)]
+    cov = [{"position_id": "vig", "min": 1, "shift_id": "d12"}, {"position_id": "vig", "min": 1, "shift_id": "n12"}]
+    inp = make_input(rules=RULES_11H, shifts=shifts, coverage=cov, employees=emps, weeks=2)
+    res = generate(inp)
+    assert res.publishable, [i.message for i in res.issues if i.severity == "ERROR"]
+    g = grid(res)
+    days = inp.period_days()
+    for e in inp.employees:
+        for a, b in zip(days, days[1:]):
+            assert (g[(e.id, a)] == DayType.WORK) != (g[(e.id, b)] == DayType.WORK)
+
+
+def test_12x36_pattern_violation_is_caught():
+    shifts = [{"id": "d12", "abbr": "D", "name": "Diurno 12h", "start": "07:00", "end": "19:00", "break_minutes": 60}]
+    emps = [{"id": "e0", "name": "Vigia", "position_id": "vig", "regime": "12x36", "daily_hours": 12}]
+    inp = make_input(rules=RULES_11H, shifts=shifts, coverage=[], employees=emps)
+    d = inp.period_days()
+    a = [Assignment(employee_id="e0", date=x, type=DayType.WORK, shift_id="d12") for x in d]
+    assert "TWELVE36_PATTERN" in {i.code for i in errors(validate(inp, a))}
+
+
+def test_excess_rest_is_explained_by_coverage_max():
+    # 6 caixas, mas máximo de 2 por dia: sobram folgas e o motivo é o máximo
+    inp = make_input(n_emps=6, coverage=[{"position_id": "caixa", "min": 1, "max": 2}],
+                     employees=[{"id": f"e{i}", "name": f"P{i}", "position_id": "caixa", "regime": "5x2"} for i in range(6)])
+    res = generate(inp)
+    ex = [i for i in res.issues if i.code == "EXCESS_REST"]
+    assert ex and all(i.severity == "WARNING" for i in ex)
+    assert any("máximo de pessoas de caixa" in i.message for i in ex)
+    assert all(i.dates for i in ex)

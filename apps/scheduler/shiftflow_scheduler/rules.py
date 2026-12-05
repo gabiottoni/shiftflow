@@ -198,3 +198,15 @@ def day_minutes(emp: Employee, shift: Shift | None) -> int:
 
 def history_shift_index(inp: ScheduleInput) -> dict[tuple[str, date], str]:
     return {(h.employee_id, h.date): h.shift_id for h in inp.history if h.shift_id}
+
+
+TWELVE_36_DAILY_MINUTES = 12 * 60
+PATTERN_DAYS = (DayType.WORK, DayType.REST)
+
+
+def daily_limit_minutes(inp: ScheduleInput, emp: Employee, d: date) -> int | None:
+    """Limite diário em minutos. No 12x36 vale 12h (art. 59-A CLT, com acordo ou convenção)."""
+    if emp.is_12x36:
+        return TWELVE_36_DAILY_MINUTES
+    r = resolve(inp, RuleType.MAX_DAILY_HOURS, d, emp)
+    return round(r.params["hours"] * 60) if r else None

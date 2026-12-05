@@ -122,6 +122,7 @@ def test_full_flow_generate_approve_publish(conn, wconn):
         (gen_id,)).fetchone()
     assert status == "DONE" and publishable is True and solver in ("OPTIMAL", "FEASIBLE")
     assert len(snap["employees"]) == 10 and len(snap["rules"]) == 7  # a regra de 40h (2027) não toca o período
+    assert {e["regime"] for e in snap["employees"]} == {"5x2"}
 
     n = conn.execute("select count(*) from public.schedule_assignments where generation_id = %s",
                      (gen_id,)).fetchone()[0]

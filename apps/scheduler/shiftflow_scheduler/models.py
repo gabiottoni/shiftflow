@@ -150,8 +150,26 @@ class Employee(BaseModel):
     daily_hours: float = 8.0
     work_days_per_week: int = 5  # meta contratual de dias trabalhados por semana
     allowed_shifts: list[str] = Field(default_factory=list)  # vazio = qualquer turno da unidade
+    # Regime da função: 5x2 e 6x1 fixam os dias de trabalho por semana; 12x36 alterna
+    # um dia de trabalho (até 12h) com um de folga; "custom" usa work_days_per_week.
+    regime: Literal["5x2", "6x1", "12x36", "custom"] = "custom"
     remote_days_min: int | None = None  # trabalho híbrido: dias remotos por semana
     remote_days_max: int | None = None
+
+    @model_validator(mode="after")
+    def _apply_regime(self) -> "Employee":
+        if self.regime == "5x2":
+            self.work_days_per_week = 5
+        elif self.regime == "6x1":
+            self.work_days_per_week = 6
+        return self
+
+    @property
+    def is_12x36(self) -> bool:
+        return self.regime == "12x36"
+
+    def regime_label(self) -> str:
+        return self.regime if self.regime != "custom" else f"{self.work_days_per_week} dias por semana"
 
     @model_validator(mode="after")
     def _check_remote(self) -> "Employee":
