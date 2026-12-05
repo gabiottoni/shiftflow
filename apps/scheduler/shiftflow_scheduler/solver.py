@@ -54,7 +54,7 @@ from .rules import (
 )
 from .validator import validate
 
-ALGORITHM_VERSION = "shiftflow-folgas/0.4.0"
+ALGORITHM_VERSION = "shiftflow-folgas/0.5.0"
 SLACK_PENALTY = 1_000_000
 
 
@@ -411,9 +411,11 @@ class _Model:
                     m.Add(pair <= 1 - b2)
                     self.cost.append(-w.paired_rest * pair)
 
-        # equilíbrio de domingos e feriados abertos trabalhados dentro de cada função
+        self._sunday_fairness()
+
+        # equilíbrio leve de feriados abertos trabalhados dentro de cada função
         open_holidays = {h.date for h in inp.holidays if not h.closed}
-        sundays = [d for d in self.days if d.weekday() == 6 or d in open_holidays]
+        sundays = [d for d in self.days if d in open_holidays]
         if sundays and w.sunday_balance:
             by_pos: dict[str, list[Employee]] = {}
             for e in inp.employees:
@@ -456,6 +458,59 @@ class _Model:
                 m.AddMaxEquality(hi, counts)
                 m.AddMinEquality(lo, counts)
                 self.cost.append(w.night_balance * (hi - lo))
+
+    def _sunday_fairness(self) -> None:
+        """Divide os domingos de folga dentro de cada função conforme a política escolhida."""
+        inp, m, w = self.inp, self.m, self.inp.weights
+        sundays = [d for d in self.days if d.weekday() == 6]
+        if not sundays:
+            return
+        weight = w.sunday_balance if inp.sunday_policy == "free" else w.sunday_fair
+        if not weight:
+            return
+        by_pos: dict[str, list[Employee]] = {}
+        for e in inp.employees:
+            if e.is_12x36:
+                continue  # no 12x36 os domingos seguem a alternância
+            # só compara quem está disponível em todos os domingos do período
+            if all(self.state(e, s) is not None and (isinstance(self.state(e, s), cp_model.IntVar)
+                                                       or self.state(e, s) in (DayType.WORK, DayType.REST))
+                   for s in sundays):
+                by_pos.setdefault(e.position_id, []).append(e)
+        free = inp.sunday_policy == "free"
+        scale = 1 if free else 10  # décimos de domingo, para compensar proporcionalmente
+        for pos, emps in by_pos.items():
+            if len(emps) < 2:
+                continue
+            offsets = {e.id: 0 for e in emps}
+            if inp.sunday_policy == "rotate":
+                hist = [e for e in emps if e.past_sundays_available > 0]
+                if hist:
+                    ref = max(e.past_sundays_available for e in hist)
+                    mean_rate = sum(e.past_sundays_off / e.past_sundays_available for e in hist) / len(hist)
+                    for e in emps:
+                        rate = (e.past_sundays_off / e.past_sundays_available
+                                if e.past_sundays_available else mean_rate)
+                        offsets[e.id] = round(rate * ref * scale)
+            totals = []
+            hi_bound = len(sundays) * scale + max(offsets.values()) + scale
+            for e in emps:
+                off = sum(1 - self.work(e, s) for s in sundays)  # domingos de folga no período
+                t = m.NewIntVar(0, hi_bound, f"sunoff_{e.id}")
+                m.Add(t == off * scale + offsets[e.id])
+                totals.append(t)
+            hi = m.NewIntVar(0, hi_bound, f"sunhi_{pos}")
+            lo = m.NewIntVar(0, hi_bound, f"sunlo_{pos}")
+            m.AddMaxEquality(hi, totals)
+            m.AddMinEquality(lo, totals)
+            if free:
+                self.cost.append(weight * (hi - lo))  # equilíbrio leve, como antes
+                continue
+            # diferença de até 1 domingo custa pouco; acima disso, custa caro
+            gap = m.NewIntVar(0, hi_bound, f"sungap_{pos}")
+            m.Add(gap >= hi - lo - scale)
+            self.cost.append(weight * gap)
+            self.cost.append(2 * (hi - lo))
 
     # ---- execução -------------------------------------------------------------
     def solve(self) -> tuple[int, cp_model.CpSolver]:

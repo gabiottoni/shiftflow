@@ -139,6 +139,9 @@ def validate(inp: ScheduleInput, assignments: list[Assignment]) -> list[Issue]:
         issues += _check_forced_days(inp, tl, emp)
         issues += _check_shifts(inp, tl, emp)
 
+    # 2a. Divisão dos domingos de folga
+    issues += _check_sunday_fairness(inp, tl)
+
     # 2b. Feriados com a unidade aberta: quem trabalha precisa de folga compensatória ou pagamento em dobro
     for h in inp.holidays:
         if h.closed or not (inp.period_start <= h.date <= inp.period_end):
@@ -441,4 +444,40 @@ def _check_shifts(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issu
                                  message=f"{emp.name}: a folga de {_fmt(p1)} ficou com só {g // 60}h de descanso "
                                          f"entre jornadas; mínimo {24 + r.params['hours']:g}h (24h + interjornada).",
                                  employee_id=emp.id, dates=[p2, p1, d], rule_version_id=r.id))
+    return out
+
+
+def _check_sunday_fairness(inp: ScheduleInput, tl: _Timeline) -> list[Issue]:
+    """Avisa quando os domingos de folga ficaram desiguais além do combinado."""
+    if inp.sunday_policy == "free":
+        return []
+    sundays = [d for d in inp.period_days() if d.weekday() == 6]
+    if len(sundays) < 2:
+        return []
+    out = []
+    by_pos: dict[str, list[tuple[Employee, float]]] = {}
+    for e in inp.employees:
+        if e.is_12x36:
+            continue
+        states = [tl.get(e.id, s) for s in sundays]
+        if any(st not in (DayType.WORK, DayType.REST) for st in states):
+            continue
+        off = sum(1 for st in states if st == DayType.REST)
+        total = float(off)
+        if inp.sunday_policy == "rotate" and e.past_sundays_available:
+            total = off + e.past_sundays_off * len(sundays) / e.past_sundays_available
+        by_pos.setdefault(e.position_id, []).append((e, total))
+    for pos, rows in by_pos.items():
+        if len(rows) < 2:
+            continue
+        vals = [v for _, v in rows]
+        if max(vals) - min(vals) > 1.0001:
+            top = max(rows, key=lambda r: r[1])
+            low = min(rows, key=lambda r: r[1])
+            what = "no período" if inp.sunday_policy == "equal" else "somando os meses anteriores"
+            out.append(Issue(code="SUNDAY_UNEVEN", severity="WARNING",
+                             message=f"Domingos de folga desiguais em {pos} {what}: {top[0].name} ficou com "
+                                     f"{top[1]:.0f} e {low[0].name} com {low[1]:.0f}. Provável causa: a cobertura "
+                                     f"de domingo ou folgas fixas não deixaram igualar.",
+                             position_id=pos, dates=sundays))
     return out

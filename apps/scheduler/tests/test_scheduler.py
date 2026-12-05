@@ -733,3 +733,54 @@ def test_excess_rest_is_explained_by_coverage_max():
     assert ex and all(i.severity == "WARNING" for i in ex)
     assert any("máximo de pessoas de caixa" in i.message for i in ex)
     assert all(i.dates for i in ex)
+
+
+# ---------------------------------------------------------------- divisão dos domingos de folga
+
+
+def sunday_offs(inp, res):
+    g = grid(res)
+    sundays = [d for d in inp.period_days() if d.weekday() == 6]
+    return {e.id: sum(g[(e.id, s)] == DayType.REST for s in sundays) for e in inp.employees}
+
+
+def five_cashiers(policy, weeks=5, **extra):
+    emps = [{"id": f"e{i}", "name": f"P{i}", "position_id": "caixa", "regime": "5x2",
+             "preferences": {"rest_weekdays": [6] if i == 0 else []}, **extra.get("emp_extra", {}).get(i, {})}
+            for i in range(5)]
+    return make_input(weeks=weeks, employees=emps, sunday_policy=policy,
+                      coverage=[{"position_id": "caixa", "min": 2}, {"position_id": "caixa", "min": 3, "weekdays": [6]}])
+
+
+def test_equal_sundays_within_one():
+    inp = five_cashiers("equal")
+    res = generate(inp)
+    assert res.publishable
+    offs = sunday_offs(inp, res)
+    assert max(offs.values()) - min(offs.values()) <= 1, offs
+    assert not any(i.code == "SUNDAY_UNEVEN" for i in res.issues)
+
+
+def test_rotate_compensates_previous_months():
+    # e0 folgou 4 de 4 domingos antes; e1 nenhum: agora e1 deve folgar mais domingos que e0
+    extra = {"emp_extra": {0: {"past_sundays_off": 4, "past_sundays_available": 4},
+                           1: {"past_sundays_off": 0, "past_sundays_available": 4},
+                           2: {"past_sundays_off": 2, "past_sundays_available": 4},
+                           3: {"past_sundays_off": 2, "past_sundays_available": 4},
+                           4: {"past_sundays_off": 2, "past_sundays_available": 4}}}
+    inp = five_cashiers("rotate", weeks=4, **extra)
+    res = generate(inp)
+    assert res.publishable
+    offs = sunday_offs(inp, res)
+    assert offs["e1"] > offs["e0"], offs
+
+
+def test_uneven_sundays_warned_when_coverage_forces_it():
+    # só 2 pessoas e a loja precisa das 2 em quase todo domingo: impossível igualar com a folga fixa de uma
+    emps = [{"id": "e0", "name": "A", "position_id": "caixa"}, {"id": "e1", "name": "B", "position_id": "caixa"},
+            {"id": "e2", "name": "C", "position_id": "caixa"}]
+    inp = make_input(weeks=4, employees=emps, sunday_policy="equal", rules=[r for r in BASE_RULES if r["id"] != "dom3"],
+                     coverage=[{"position_id": "caixa", "min": 1}, {"position_id": "caixa", "min": 2, "weekdays": [6]}],
+                     rest_day_rules=[{"kind": "FIXED_REST", "weekdays": [6], "employee_id": "e0"}])
+    res = generate(inp)
+    assert any(i.code == "SUNDAY_UNEVEN" for i in res.issues)

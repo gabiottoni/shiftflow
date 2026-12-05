@@ -153,6 +153,9 @@ class Employee(BaseModel):
     # Regime da função: 5x2 e 6x1 fixam os dias de trabalho por semana; 12x36 alterna
     # um dia de trabalho (até 12h) com um de folga; "custom" usa work_days_per_week.
     regime: Literal["5x2", "6x1", "12x36", "custom"] = "custom"
+    # histórico para compensar domingos entre meses (escalas publicadas anteriores)
+    past_sundays_off: int = 0        # domingos de folga
+    past_sundays_available: int = 0  # domingos em que estava escalável (trabalho ou folga)
     remote_days_min: int | None = None  # trabalho híbrido: dias remotos por semana
     remote_days_max: int | None = None
 
@@ -290,7 +293,8 @@ class SoftWeights(BaseModel):
     """Pesos das preferências (soft constraints). Maior = mais importante."""
 
     work_target_shortfall: int = 50   # dias abaixo da meta contratual
-    sunday_balance: int = 5           # diferença entre quem mais e menos trabalha domingos
+    sunday_balance: int = 5           # diferença entre quem mais e menos trabalha domingos (modo livre)
+    sunday_fair: int = 300            # modos "iguais" e "compensar": peso forte
     paired_rest: int = 2              # bônus por folgas em dias seguidos
     stability: int = 20               # mudança em relação a uma escala de referência
     shift_change: int = 3             # trocar de turno de um dia para o outro
@@ -310,6 +314,11 @@ class ScheduleInput(BaseModel):
     rest_day_rules: list[RestDayRule] = Field(default_factory=list)
     holidays: list[Holiday] = Field(default_factory=list)
     shifts: list[Shift] = Field(default_factory=list)
+    # Como dividir os domingos de folga dentro de cada função:
+    #   equal  = mesma quantidade no período (diferença máxima de 1)
+    #   rotate = compensa com o histórico: quem folgou mais domingos antes folga menos agora
+    #   free   = só o mínimo legal, equilíbrio leve
+    sunday_policy: Literal["equal", "rotate", "free"] = "free"
     history: list[HistoryDay] = Field(default_factory=list)
     baseline: list[HistoryDay] = Field(default_factory=list)  # escala anterior para estabilidade
     weights: SoftWeights = Field(default_factory=SoftWeights)

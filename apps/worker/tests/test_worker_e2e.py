@@ -123,6 +123,7 @@ def test_full_flow_generate_approve_publish(conn, wconn):
     assert status == "DONE" and publishable is True and solver in ("OPTIMAL", "FEASIBLE")
     assert len(snap["employees"]) == 10 and len(snap["rules"]) == 7  # a regra de 40h (2027) não toca o período
     assert {e["regime"] for e in snap["employees"]} == {"5x2"}
+    assert snap["sunday_policy"] == "equal"
 
     n = conn.execute("select count(*) from public.schedule_assignments where generation_id = %s",
                      (gen_id,)).fetchone()[0]
@@ -158,6 +159,8 @@ def test_second_generation_keeps_published_baseline(conn, wconn):
 
     snap = conn.execute("select input_snapshot from public.schedule_generations where id = %s", (g2,)).fetchone()[0]
     assert len(snap["baseline"]) == 10 * 28
+    # o período publicado é o mesmo, então não entra no histórico de domingos (só períodos anteriores)
+    assert all(e.get("past_sundays_available", 0) == 0 for e in snap["employees"])
     changed = conn.execute(
         """select count(*) from public.schedule_assignments a
            join public.schedule_assignments b on b.employee_id = a.employee_id and b.work_date = a.work_date
@@ -280,3 +283,30 @@ def test_shifts_end_to_end_with_real_times(conn, wconn):
     # sem turno em dia que não é de trabalho
     assert all(x[3] is None and x[4] is None for x in rows if x[2] != "WORK")
     assert fiscal
+
+
+def test_next_period_gets_sunday_history(conn, wconn):
+    s = seed(conn)
+    conn.execute("update public.establishments set sunday_policy = 'rotate' where id = %s", (s["est"],))
+    as_user(conn, s["hr_user"])
+    g1 = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
+    reset(conn)
+    process_one(wconn, time_limit=20)
+    as_user(conn, s["hr_user"])
+    conn.execute("select public.approve_generation(%s)", (g1,))
+    conn.execute("select public.publish_generation(%s)", (g1,))
+    reset(conn)
+    p2 = uuid.uuid4()
+    conn.execute("""insert into public.schedule_periods (id, tenant_id, establishment_id, start_date, end_date)
+                    values (%s, %s, %s, '2027-01-11', '2027-02-07')""", (p2, s["tenant"], s["est"]))
+    as_user(conn, s["hr_user"])
+    g2 = conn.execute("select public.request_generation(%s)", (p2,)).fetchone()[0]
+    reset(conn)
+    process_one(wconn, time_limit=20)
+    snap, status = conn.execute("select input_snapshot, status from public.schedule_generations where id = %s",
+                                (g2,)).fetchone()
+    assert status == "DONE" and snap["sunday_policy"] == "rotate"
+    hist = [e for e in snap["employees"] if e.get("past_sundays_available")]
+    assert len(hist) >= 8  # quem estava na escala anterior tem histórico de 4 domingos
+    assert all(e["past_sundays_available"] <= 4 for e in hist)
+    assert sum(e["past_sundays_off"] for e in hist) > 0

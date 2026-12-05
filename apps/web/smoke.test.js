@@ -127,6 +127,7 @@ async function run(loggedIn, hash) {
   t = await run(true, "#periodo/per1");
   check("grade da escala", t.w.document.querySelectorAll(".c").length === 7);
   check("folgas em teal", t.w.document.querySelectorAll(".c.F").length === 2);
+  check("coluna Dom. conta domingos de folga", [...t.w.document.querySelectorAll(".grid tbody tr")].some((tr) => tr.lastElementChild && tr.lastElementChild.textContent === "1") && t.text().includes("folga"));
   check("folga fixa FF no domingo", [...t.w.document.querySelectorAll(".c.FX")].map((c) => c.textContent).join() === "FF");
   check("folga preferida FP no sábado", [...t.w.document.querySelectorAll(".c.F")].some((c) => c.textContent === "FP"));
   check("folgas em excesso contornadas", t.w.document.querySelectorAll(".c.EX").length === 2);
@@ -254,6 +255,13 @@ async function run(loggedIn, hash) {
 
   t = await run(true, "#regras");
   check("regra de 11h na tela", t.text().includes("Descanso mínimo entre jornadas"));
+  const fsun = t.w.document.getElementById("f-sun");
+  check("opção de domingos com 'Iguais' marcado", fsun && fsun.querySelector('[name=pol][value="equal"]').checked && t.text().includes("Compensar mês a mês"));
+  fsun.querySelector('[name=pol][value="rotate"]').checked = true;
+  fsun.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const su = t.mock.calls.find((c) => c[0] === "update" && c[1] === "establishments");
+  check("salva divisão de domingos", su && su[2].sunday_policy === "rotate");
   const fr2 = t.w.document.getElementById("f-rule");
   fr2.elements.type.value = "MAX_WEEKLY_HOURS"; fr2.elements.type.dispatchEvent(new t.w.Event("change"));
   fr2.elements.value.value = "30"; fr2.elements.pos.value = "e:e1";

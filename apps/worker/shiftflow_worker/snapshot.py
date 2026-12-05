@@ -23,7 +23,8 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
     cur = conn.cursor(row_factory=dict_row)
 
     cur.execute(
-        """select p.id, p.tenant_id, p.establishment_id, p.start_date, p.end_date, e.week_start, e.timezone
+        """select p.id, p.tenant_id, p.establishment_id, p.start_date, p.end_date, e.week_start, e.timezone,
+                  e.sunday_policy
            from public.schedule_periods p
            join public.establishments e on e.tenant_id = p.tenant_id and e.id = p.establishment_id
            where p.id = %s""",
@@ -226,8 +227,34 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
     )
     holidays = [{"date": r["date"].isoformat(), "name": r["name"], "closed": r["closed"]} for r in cur.fetchall()]
 
+    # ---- domingos das escalas publicadas nas 12 semanas anteriores (para compensar entre meses)
+    if ids:
+        cur.execute(
+            """with latest as (
+                 select distinct on (sp.period_id) sp.generation_id
+                 from public.schedule_publications sp
+                 join public.schedule_periods p on p.tenant_id = sp.tenant_id and p.id = sp.period_id
+                 where p.tenant_id = %s and p.establishment_id = %s and p.status <> 'ARCHIVED'
+                 order by sp.period_id, sp.version desc
+               )
+               select a.employee_id,
+                      count(*) filter (where a.type = 'REST') as off,
+                      count(*) filter (where a.type in ('WORK', 'REST')) as available
+               from public.schedule_assignments a join latest l on l.generation_id = a.generation_id
+               where a.employee_id = any(%s::uuid[]) and extract(isodow from a.work_date) = 7
+                 and a.work_date between %s and %s
+               group by a.employee_id""",
+            (tenant, est, ids, start - timedelta(weeks=12), start - timedelta(days=1)),
+        )
+        for r in cur.fetchall():
+            emp = employees.get(str(r["employee_id"]))
+            if emp:
+                emp["past_sundays_off"] = r["off"]
+                emp["past_sundays_available"] = r["available"]
+
     snapshot = {
         "establishment_id": str(est),
+        "sunday_policy": period["sunday_policy"],
         "timezone": period_tz,
         "shifts": shifts,
         "period_start": start.isoformat(),

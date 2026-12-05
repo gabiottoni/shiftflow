@@ -98,7 +98,7 @@ async function loadContext() {
   const mine = m.find((x) => HR_ROLES.includes(x.role)) || m[0];
   S.role = mine.role;
   S.tenant = { id: mine.tenant_id, name: mine.tenants ? mine.tenants.name : "" };
-  const ests = await q(sb.from("establishments").select("id,name,timezone,week_start").eq("tenant_id", S.tenant.id).order("created_at"));
+  const ests = await q(sb.from("establishments").select("id,name,timezone,week_start,sunday_policy").eq("tenant_id", S.tenant.id).order("created_at"));
   S.est = ests[0] || null;
 }
 
@@ -830,7 +830,7 @@ async function scheduleView(per, g) {
       }
       return `<td><div class="c ${cls} ${wdOf(d) === 6 ? "sun" : ""}" title="${esc(tip)}">${esc(txt)}</div></td>`;
     }).join("");
-    const rest = days.filter((d) => A[e.id + d] === "REST").length, sun = days.filter((d) => wdOf(d) === 6 && A[e.id + d] === "WORK").length;
+    const rest = days.filter((d) => A[e.id + d] === "REST").length, sun = days.filter((d) => wdOf(d) === 6 && A[e.id + d] === "REST").length;
     rows += `<tr><td class="nm">${esc(e.name)}</td>${cells}<td class="tot">${rest}</td><td class="tot">${sun}</td></tr>`;
   });
   const order = { ERROR: 0, WARNING: 1, INFO: 2 }, LBL = { ERROR: "Erro", WARNING: "Aviso", INFO: "Info" };
@@ -850,7 +850,7 @@ async function scheduleView(per, g) {
     : `<div class="panel"><b style="color:var(--teal)">✓ Escala sem erros:</b> folgas, horas, dias seguidos, domingos e cobertura conferidos.</div>`;
   return `${verdict}${excessBox}
     <div class="legend"><span><i style="background:var(--work)"></i>Trabalho</span><span><i style="background:var(--teal)"></i>F = folga</span><span><b>FF</b> = folga fixa</span><span><b>FP</b> = folga preferida atendida</span><span><i style="background:var(--teal);outline:2px solid var(--claret)"></i>Folga além do regime</span><span><i style="background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)"></i>Ausência</span><span><i style="border:1px dashed var(--line)"></i>Fora do contrato</span><span><i style="background:var(--band);outline:1px solid var(--line)"></i>Feriado (fechado)</span>${shifts.filter((x) => assigns.some((a) => a.shift_template_id === x.id)).map((x) => `<span><b>${esc(AB[x.id])}</b> = ${esc(x.name)} ${hhmm(x.start_time)}–${hhmm(x.end_time)}${x.remote ? " (remoto)" : ""}</span>`).join("")}</div>
-    <div class="scroll"><table class="grid"><thead><tr><th class="nm">Pessoa</th>${days.map((d) => `<th class="${wdOf(d) === 6 ? "sun" : ""}">${WD[wdOf(d)]}<br>${parse(d).getDate()}</th>`).join("")}<th>Folgas</th><th>Dom.</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="scroll"><table class="grid"><thead><tr><th class="nm">Pessoa</th>${days.map((d) => `<th class="${wdOf(d) === 6 ? "sun" : ""}">${WD[wdOf(d)]}<br>${parse(d).getDate()}</th>`).join("")}<th>Folgas</th><th title="Domingos de folga no período">Dom.<br>folga</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="panel"><h3 style="margin-bottom:10px">Ocorrências</h3>${issues.length ? `<ul class="iss">${issues.map((i) => `<li><span class="tag ${i.severity}">${LBL[i.severity]}</span><span>${esc(i.message)}</span></li>`).join("")}</ul>` : `<p class="muted">Nenhuma.</p>`}</div>`;
 }
 
@@ -907,6 +907,20 @@ async function renderRules() {
   </div></section>
 
   <section class="sec"><div class="wrap stack">
+    <h2>Domingos de folga</h2>
+    <form id="f-sun" class="panel form">
+      <p class="muted small" style="margin:0">Como dividir os domingos de folga entre as pessoas da mesma função em ${esc(S.est.name)}. A folga mínima por lei (ex.: 1 domingo a cada 3) vale em todos os modos.</p>
+      <div class="stack" style="gap:8px">
+        ${[["equal", "Iguais no período", "Todos da mesma função ficam com a mesma quantidade de domingos de folga, com no máximo 1 de diferença. Ex.: 2 para cada."],
+           ["rotate", "Compensar mês a mês", "Quem teve mais domingos de folga nas escalas publicadas dos últimos 3 meses recebe menos agora, e vice-versa. Ex.: X teve 3 e Y teve 2; no mês seguinte X fica com 2 e Y com 3."],
+           ["free", "Livre", "Só o mínimo legal. O sistema prioriza a cobertura e as preferências de folga."]]
+          .map(([v, l, h]) => `<label style="display:flex;gap:10px;align-items:flex-start;font-weight:500"><input type="radio" name="pol" value="${v}" ${(S.est.sunday_policy || "equal") === v ? "checked" : ""} style="min-height:auto;margin-top:4px"><span><b>${l}</b><br><span class="small muted">${h}</span></span></label>`).join("")}
+      </div>
+      <div class="row"><button class="btn pri" type="submit">Salvar</button><span class="err"></span></div>
+    </form>
+  </div></section>
+
+  <section class="sec" style="padding-top:0"><div class="wrap stack">
     <h2>Limites de jornada</h2>
     <p class="muted small">Para mudar um limite, crie uma nova versão com a data em que passa a valer. A versão anterior fica guardada no histórico. Valores menos protetivos que o padrão legal só podem ser aprovados com o fundamento, por exemplo a cláusula da convenção coletiva.</p>
     <form id="f-rule" class="panel form">
@@ -1008,6 +1022,12 @@ async function renderRules() {
     if (canApprove && fd.get("now")) await q(sb.rpc("approve_rule_version", { p_rule_id: row.id }));
     toast(canApprove && fd.get("now") ? "Regra aprovada. Vale nas próximas escalas geradas." : "Rascunho criado.");
     renderRules();
+  });
+  onSubmit("f-sun", async (fd) => {
+    const pol = fd.get("pol");
+    await q(sb.from("establishments").update({ sunday_policy: pol }).eq("id", S.est.id));
+    S.est.sunday_policy = pol;
+    toast("Divisão de domingos salva. Vale nas próximas escalas geradas.");
   });
   onSubmit("f-intern", async (fd) => {
     const emp = fd.get("emp"), src = "Lei 11.788/2008 (estágio), art. 10, II: até 6h/dia e 30h/semana";

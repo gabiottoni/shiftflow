@@ -87,6 +87,16 @@
 - Folgas da pessoa num só lugar: fixa (obrigatória), não pode folgar (obrigatório) e
   preferida (desejo). Na grade: FF = fixa, FP = preferida atendida, F = comum.
 
+## Domingos de folga (05/12/2026)
+- Coluna "Dom." da escala mostra domingos de FOLGA (antes mostrava os trabalhados).
+- Opção por unidade (padrão: iguais):
+  - Iguais no período: mesma quantidade por função, diferença máxima de 1 (peso forte).
+  - Compensar mês a mês: soma o histórico de domingos de folga das escalas publicadas
+    nas 12 semanas anteriores (proporcional aos domingos em que a pessoa estava escalável).
+  - Livre: só o mínimo legal e equilíbrio leve.
+- Compara só quem estava disponível em todos os domingos do período (férias ficam de fora);
+  12x36 segue a própria alternância. Aviso SUNDAY_UNEVEN quando não deu para igualar.
+
 ## Próximas regras (não feitas ainda)
 - Grupos/equipes fixos e dinâmicos.
 - Cobertura específica para feriados abertos (hoje vale a cobertura do dia da semana).
