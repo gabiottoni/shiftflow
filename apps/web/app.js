@@ -122,7 +122,7 @@ async function route() {
 }
 
 function shell(active, html) {
-  const nav = [["escalas", "Escalas"], ["equipe", "Equipe"], ["funcoes", "Funções e cobertura"], ["regras", "Regras e feriados"]];
+  const nav = [["escalas", "Escalas"], ["equipe", "Equipe"], ["funcoes", "Funções e turnos"], ["regras", "Regras e feriados"]];
   $app.innerHTML = `
   <header class="top"><div class="wrap">
     <div class="brand">Shift<b>Flow</b></div>
@@ -225,6 +225,33 @@ function renderOnboarding() {
   });
 }
 
+// ---------------------------------------------------------------- turnos (espelha shiftflow_scheduler.models.Shift)
+const toMin = (t) => { const [h, m] = String(t).split(":").map(Number); return h * 60 + m; };
+const hhmm = (t) => String(t).slice(0, 5);
+const hm = (m) => `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, "0") : ""}`;
+function shiftInfo(sh) {
+  const a = toMin(sh.start_time), span = (((toMin(sh.end_time) - a) % 1440) + 1440) % 1440;
+  const work = span - sh.break_minutes;
+  let night = 0;
+  for (let k = 0; k < span; k++) { const t = (a + k) % 1440; if (t >= 1320 || t < 300) night++; }
+  night = Math.min(night, work);
+  return { span, work, night, eff: work + Math.round(night * (60 / 52.5 - 1)), cross: a + span > 1440, isNight: night >= 60 };
+}
+function shiftAbbr(shifts) {
+  const out = {};
+  shifts.forEach((sh) => {
+    let ab = sh.name.trim().charAt(0).toUpperCase();
+    if (Object.values(out).includes(ab)) ab = sh.name.trim().slice(0, 2).toUpperCase();
+    out[sh.id] = ab;
+  });
+  return out;
+}
+async function getShifts(includeInactive = false) {
+  let b = sb.from("shift_templates").select("id,code,name,start_time,end_time,break_minutes,active").eq("establishment_id", S.est.id).order("start_time");
+  if (!includeInactive) b = b.eq("active", true);
+  return q(b);
+}
+
 // ---------------------------------------------------------------- dados comuns
 async function getPositions() {
   return q(sb.from("job_positions").select("id,code,name").eq("tenant_id", S.tenant.id).order("name"));
@@ -241,28 +268,54 @@ async function getTeam() {
 
 // ---------------------------------------------------------------- funções e cobertura
 async function renderPositions() {
-  const [pos, cov] = await Promise.all([
+  const [pos, cov, allShifts] = await Promise.all([
     getPositions(),
-    q(sb.from("coverage_requirements").select("id,job_position_id,min_staff,max_staff,weekdays,specific_date").eq("establishment_id", S.est.id)),
+    q(sb.from("coverage_requirements").select("id,job_position_id,min_staff,max_staff,weekdays,specific_date,shift_template_id").eq("establishment_id", S.est.id)),
+    getShifts(true),
   ]);
+  const shifts = allShifts.filter((x) => x.active);
   const grid = (p) => {
-    const rows = cov.filter((c) => c.job_position_id === p.id && !c.specific_date);
+    const rows = cov.filter((c) => c.job_position_id === p.id && !c.specific_date && !c.shift_template_id);
+    const sval = (sid, d) => { const r = cov.find((c) => c.job_position_id === p.id && c.shift_template_id === sid && c.weekdays.length === 1 && c.weekdays[0] === d); return r ? r.min_staff : 0; };
     const val = (d, k) => { const r = rows.find((c) => c.weekdays.length === 1 && c.weekdays[0] === d) || rows.find((c) => !c.weekdays.length); return r ? (r[k] ?? "") : ""; };
     return `<form class="panel form" data-pos="${p.id}">
       <div class="row" style="justify-content:space-between"><h3>${esc(p.name)}</h3><button type="button" class="btn danger" data-del="${p.id}">Excluir função</button></div>
       <div class="scroll"><table class="cov"><thead><tr><th></th>${WD.map((d) => `<th class="small muted">${d}</th>`).join("")}</tr></thead><tbody>
         <tr><td class="small"><b>Mínimo</b></td>${WD.map((_, d) => `<td><input type="number" min="0" max="99" name="min${d}" value="${esc(val(d, "min_staff") || 0)}" aria-label="Mínimo ${WDL[d]}"></td>`).join("")}</tr>
         <tr><td class="small"><b>Máximo</b></td>${WD.map((_, d) => `<td><input type="number" min="0" max="99" name="max${d}" value="${esc(val(d, "max_staff"))}" placeholder="–" aria-label="Máximo ${WDL[d]}"></td>`).join("")}</tr>
+        ${shifts.map((sh) => `<tr><td class="small"><b>${esc(sh.name)}</b><br><span class="muted">${hhmm(sh.start_time)}–${hhmm(sh.end_time)}</span></td>${WD.map((_, d) => `<td><input type="number" min="0" max="99" name="s_${sh.id}_${d}" value="${esc(sval(sh.id, d))}" aria-label="Mínimo no turno ${esc(sh.name)} ${WDL[d]}"></td>`).join("")}</tr>`).join("")}
       </tbody></table></div>
-      <p class="small muted">Quantas pessoas desta função precisam estar trabalhando em cada dia. Máximo é opcional.</p>
+      <p class="small muted">Mínimo e máximo valem para o dia todo${shifts.length ? "; as linhas de turno dizem quantas pessoas precisam estar em cada turno" : ""}. Máximo é opcional.</p>
       <div class="row"><button class="btn pri" type="submit">Salvar cobertura</button><span class="err"></span></div>
     </form>`;
   };
   shell("funcoes", `
   <section class="band"><div class="wrap stack">
-    <h1>Funções e cobertura</h1>
-    <p class="muted">Crie as funções (caixa, repositor, atendente…) e diga quantas pessoas de cada uma você precisa por dia.</p>
+    <h1>Funções, turnos e cobertura</h1>
+    <p class="muted">Crie as funções (caixa, repositor, atendente…), os turnos da unidade e diga quantas pessoas você precisa em cada dia e turno.</p>
     <form id="f-pos" class="row"><label style="flex:1;min-width:220px">Nova função<input name="name" required placeholder="Ex.: Caixa"></label><button class="btn pri" type="submit" style="align-self:end">Adicionar</button><span class="err" style="align-self:end"></span></form>
+  </div></section>
+  <section class="sec"><div class="wrap stack">
+    <h2>Turnos · ${esc(S.est.name)}</h2>
+    <p class="muted small">Opcional. Sem turnos, o sistema monta só as folgas. Com turnos, ele escolhe o turno de cada dia respeitando 11h de descanso entre jornadas e conta a hora noturna reduzida (22h às 5h).</p>
+    ${allShifts.length ? `<div class="scroll"><table class="list"><thead><tr><th>Turno</th><th>Horário</th><th>Intervalo</th><th>Conta como</th><th></th></tr></thead><tbody>
+      ${allShifts.map((sh) => { const i = shiftInfo(sh); return `<tr><td data-l="Turno"><b>${esc(sh.name)}</b> ${i.isNight ? `<span class="pill">noturno</span>` : ""} ${sh.active ? "" : `<span class="pill">desativado</span>`}</td>
+        <td data-l="Horário" class="num">${hhmm(sh.start_time)} às ${hhmm(sh.end_time)}${i.cross ? " (dia seguinte)" : ""}</td>
+        <td data-l="Intervalo" class="num">${sh.break_minutes} min</td>
+        <td data-l="Conta como" class="num">${hm(i.eff)}${i.night ? ` <span class="small muted">(${hm(i.work)} de relógio)</span>` : ""}</td>
+        <td><button class="btn ghost" data-sact="${sh.id}" data-on="${sh.active ? "0" : "1"}">${sh.active ? "Desativar" : "Ativar"}</button> <button class="btn ghost" data-sdel="${sh.id}">Excluir</button></td></tr>`; }).join("")}
+    </tbody></table></div>` : `<div class="empty">Nenhum turno cadastrado.</div>`}
+    <form id="f-shift" class="panel form">
+      <h3>Novo turno</h3>
+      <div class="grid2">
+        <label>Nome<input name="name" required maxlength="40" placeholder="Ex.: Manhã"></label>
+        <label>Entrada<input name="start" type="time" required value="06:00"></label>
+        <label>Saída<input name="end" type="time" required value="14:20"></label>
+        <label>Intervalo (minutos)<input name="brk" type="number" min="0" max="240" value="60" required></label>
+      </div>
+      <p class="small" id="shint"></p>
+      <div class="row"><button class="btn pri" type="submit">Adicionar turno</button><span class="err"></span></div>
+    </form>
   </div></section>
   <section class="sec"><div class="wrap stack">
     ${pos.length ? pos.map(grid).join("") : `<div class="empty">Nenhuma função ainda. Comece adicionando a primeira acima.</div>`}
@@ -274,6 +327,33 @@ async function renderPositions() {
     await q(sb.from("job_positions").insert({ tenant_id: S.tenant.id, name, code: slug(name) }));
     toast("Função criada."); renderPositions();
   });
+  const fs = document.getElementById("f-shift");
+  const shHint = () => {
+    const fd = new FormData(fs);
+    if (!fd.get("start") || !fd.get("end") || fd.get("start") === fd.get("end")) { document.getElementById("shint").textContent = ""; return; }
+    const i = shiftInfo({ start_time: fd.get("start"), end_time: fd.get("end"), break_minutes: +fd.get("brk") || 0 });
+    document.getElementById("shint").textContent = `${hm(i.work)} de trabalho${i.cross ? ", termina no dia seguinte" : ""}${i.night ? `; ${hm(i.night)} noturnas contam como ${hm(i.eff)} no total (hora noturna reduzida)` : ""}.`;
+  };
+  fs.addEventListener("input", shHint); shHint();
+  onSubmit("f-shift", async (fd) => {
+    const name = fd.get("name").trim(), start = fd.get("start"), end = fd.get("end"), brk = +fd.get("brk");
+    if (start === end) throw new Error("Entrada e saída não podem ser iguais.");
+    const i = shiftInfo({ start_time: start, end_time: end, break_minutes: brk });
+    if (brk >= i.span) throw new Error("O intervalo é maior que o turno.");
+    let code = slug(name).slice(0, 40);
+    if (allShifts.some((x) => x.code === code)) code = (code.slice(0, 34) + "-" + Date.now().toString(36).slice(-5));
+    await q(sb.from("shift_templates").insert({ tenant_id: S.tenant.id, establishment_id: S.est.id, code, name, start_time: start, end_time: end, break_minutes: brk }));
+    toast("Turno criado. Agora diga quantas pessoas precisa nele, na cobertura de cada função."); renderPositions();
+  });
+  $app.querySelectorAll("[data-sact]").forEach((b) => (b.onclick = async () => {
+    try { await q(sb.from("shift_templates").update({ active: b.dataset.on === "1" }).eq("id", b.dataset.sact)); renderPositions(); }
+    catch (e) { toast(errMsg(e), true); }
+  }));
+  $app.querySelectorAll("[data-sdel]").forEach((b) => (b.onclick = async () => {
+    if (!confirm("Excluir este turno? Se ele já foi usado em alguma escala, desative em vez de excluir.")) return;
+    try { await q(sb.from("shift_templates").delete().eq("id", b.dataset.sdel)); toast("Turno excluído."); renderPositions(); }
+    catch (e) { toast(/foreign key/.test(e.message || "") ? "Este turno já foi usado em escalas: use “Desativar”." : errMsg(e), true); }
+  }));
   $app.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
     if (!confirm("Excluir esta função e a cobertura dela?")) return;
     try {
@@ -291,6 +371,10 @@ async function renderPositions() {
       const mn = parseInt(fd.get("min" + d) || "0", 10), mxRaw = fd.get("max" + d), mx = mxRaw === "" ? null : parseInt(mxRaw, 10);
       if (mx !== null && mx < mn) { out.textContent = `${WDL[d]}: o máximo não pode ser menor que o mínimo.`; return; }
       if (mn > 0 || mx !== null) rows.push({ tenant_id: S.tenant.id, establishment_id: S.est.id, job_position_id: pid, min_staff: mn, max_staff: mx, weekdays: [d] });
+      for (const sh of shifts) {
+        const v = parseInt(fd.get(`s_${sh.id}_${d}`) || "0", 10);
+        if (v > 0) rows.push({ tenant_id: S.tenant.id, establishment_id: S.est.id, job_position_id: pid, min_staff: v, max_staff: null, weekdays: [d], shift_template_id: sh.id });
+      }
     }
     busy(btn, true);
     try {
@@ -304,12 +388,19 @@ async function renderPositions() {
 
 // ---------------------------------------------------------------- equipe
 async function renderTeam() {
-  const [pos, team, abs, prefs] = await Promise.all([
+  const [pos, team, abs, prefs, shifts, allowedRows] = await Promise.all([
     getPositions(), getTeam(),
     q(sb.from("employee_absences").select("id,employee_id,type,start_date,end_date").eq("tenant_id", S.tenant.id).gte("end_date", addDays(today(), -60)).order("start_date")),
     q(sb.from("employee_preferences").select("employee_id,rest_weekdays").eq("tenant_id", S.tenant.id)),
+    getShifts(),
+    q(sb.from("employee_allowed_shifts").select("employee_id,shift_template_id").eq("tenant_id", S.tenant.id)),
   ]);
   const posName = Object.fromEntries(pos.map((p) => [p.id, p.name]));
+  const shiftName = Object.fromEntries(shifts.map((x) => [x.id, x.name]));
+  const allowedOf = {};
+  allowedRows.forEach((r) => { if (shiftName[r.shift_template_id]) (allowedOf[r.employee_id] ||= []).push(r.shift_template_id); });
+  const shiftLabel = (id) => { const a = allowedOf[id] || []; return !shifts.length ? "" : a.length === 1 ? `Fixo: ${esc(shiftName[a[0]])}` : a.length ? `Rodízio: ${a.map((x) => esc(shiftName[x])).join(", ")}` : "Qualquer turno"; };
+  const shiftChecks = (name) => `<div class="chk">${shifts.map((x) => `<label><input type="checkbox" name="${name}" value="${x.id}">${esc(x.name)}</label>`).join("")}</div>`;
   const prefOf = Object.fromEntries(prefs.map((p) => [p.employee_id, p.rest_weekdays]));
   const ABS = { VACATION: "Férias", SICK_LEAVE: "Afastamento médico", UNPAID_LEAVE: "Licença não remunerada", OTHER_ABSENCE: "Outra ausência" };
   const posOpts = pos.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
@@ -331,17 +422,19 @@ async function renderTeam() {
         <label>Matrícula (opcional)<input name="code" placeholder="gerada se vazia"></label>
       </div>
       <label>Prefere folgar em (opcional)${wdChecks("pref")}</label>
+      ${shifts.length ? `<label>Turnos que pode fazer${shiftChecks("sh")}<span class="small muted" style="font-weight:400">Marque 1 para turno fixo, vários para rodízio, nenhum para qualquer turno.</span></label>` : ""}
       <div class="row"><button class="btn pri" type="submit">Adicionar</button><span class="err"></span></div>
     </form>`}
   </div></section>
   <section class="sec"><div class="wrap stack">
-    ${team.length ? `<div class="scroll"><table class="list"><thead><tr><th>Nome</th><th>Função</th><th>Jornada</th><th>Admissão</th><th>Prefere folgar</th><th>Ausências</th><th></th></tr></thead><tbody>
+    ${team.length ? `<div class="scroll"><table class="list"><thead><tr><th>Nome</th><th>Função</th><th>Jornada</th><th>Admissão</th>${shifts.length ? "<th>Turno</th>" : ""}<th>Prefere folgar</th><th>Ausências</th><th></th></tr></thead><tbody>
       ${team.map((e) => {
         const a = abs.filter((x) => x.employee_id === e.id);
         return `<tr><td data-l="Nome"><b>${esc(e.full_name)}</b><br><span class="small muted">${esc(e.employee_code)}</span></td>
           <td data-l="Função">${esc(posName[e.contract.job_position_id] || "")}</td>
           <td data-l="Jornada" class="num">${(e.contract.daily_minutes / 60).toLocaleString("pt-BR")}h × ${e.contract.work_days_per_week} dias</td>
           <td data-l="Admissão" class="num">${br(e.contract.start_date)}</td>
+          ${shifts.length ? `<td data-l="Turno">${shiftLabel(e.id)}</td>` : ""}
           <td data-l="Prefere folgar">${(prefOf[e.id] || []).map((d) => WD[d]).join(", ") || "–"}</td>
           <td data-l="Ausências">${a.map((x) => `<span class="pill">${ABS[x.type]} ${br(x.start_date)}–${br(x.end_date)} <button class="btn ghost" style="min-height:28px;padding:0 6px" data-delabs="${x.id}" aria-label="Remover ausência">×</button></span>`).join(" ") || "–"}</td>
           <td><button class="btn danger" data-off="${e.id}">Desligar</button></td></tr>`;
@@ -360,6 +453,12 @@ async function renderTeam() {
         <p class="small muted">É um desejo, não uma regra: o sistema atende quando dá e avisa quando não dá.</p>
         <div class="row"><button class="btn pri" type="submit">Salvar</button><span class="err"></span></div>
       </form>
+      ${shifts.length ? `<form id="f-esh" class="panel form"><h3>Turnos da pessoa</h3>
+        <label>Pessoa<select name="emp">${empOpts}</select></label>
+        <label>Pode fazer${shiftChecks("sh")}</label>
+        <p class="small muted">1 turno = fixo. Vários = o sistema faz o rodízio entre eles. Nenhum = qualquer turno.</p>
+        <div class="row"><button class="btn pri" type="submit">Salvar</button><span class="err"></span></div>
+      </form>` : ""}
     </div>
     <form id="f-csv" class="panel form"><h3>Importar planilha (CSV)</h3>
       <p class="small muted">Colunas na ordem: <b>nome; função; horas por dia; dias por semana; admissão (dd/mm/aaaa)</b>. A função precisa existir com o mesmo nome. Separador ; ou ,</p>
@@ -382,10 +481,17 @@ async function renderTeam() {
     await q(sb.from("employee_preferences").upsert({ tenant_id: S.tenant.id, employee_id: empId, rest_weekdays: wds, updated_at: new Date().toISOString() }));
   };
 
+  const saveShifts = async (empId, ids) => {
+    await q(sb.from("employee_allowed_shifts").delete().eq("employee_id", empId));
+    if (ids.length) await q(sb.from("employee_allowed_shifts").insert(ids.map((sid) => ({ tenant_id: S.tenant.id, employee_id: empId, shift_template_id: sid }))));
+  };
+  onSubmit("f-esh", async (fd) => { await saveShifts(fd.get("emp"), fd.getAll("sh")); toast("Turnos salvos."); renderTeam(); });
   onSubmit("f-emp", async (fd) => {
     const id = await addEmployee({ name: fd.get("name").trim(), posId: fd.get("pos"), hours: +fd.get("hours"), days: +fd.get("days"), start: fd.get("start"), code: fd.get("code").trim() });
     const wds = fd.getAll("pref").map(Number);
     if (wds.length) await savePref(id, wds);
+    const shs = fd.getAll("sh");
+    if (shs.length) await saveShifts(id, shs);
     toast("Pessoa adicionada."); renderTeam();
   });
   onSubmit("f-abs", async (fd) => {
@@ -513,12 +619,15 @@ async function renderPeriod(id) {
 async function scheduleView(per, g) {
   const [snapRow, assigns, issues] = await Promise.all([
     q(sb.from("schedule_generations").select("input_snapshot").eq("id", g.id).single()),
-    fetchAll(() => sb.from("schedule_assignments").select("employee_id,work_date,type").eq("generation_id", g.id).order("work_date")),
+    fetchAll(() => sb.from("schedule_assignments").select("employee_id,work_date,type,shift_template_id").eq("generation_id", g.id).order("work_date")),
     q(sb.from("validation_issues").select("code,severity,message").eq("generation_id", g.id)),
   ]);
   const snap = snapRow.input_snapshot || { employees: [] };
-  const pos = await getPositions();
+  const [pos, shifts] = await Promise.all([getPositions(), getShifts(true)]);
   const posName = Object.fromEntries(pos.map((p) => [p.code, p.name]));
+  const SH = Object.fromEntries(shifts.map((x) => [x.id, x]));
+  const AB = shiftAbbr(shifts);
+  const ASH = {}; assigns.forEach((a) => { if (a.shift_template_id) ASH[a.employee_id + a.work_date] = a.shift_template_id; });
   const days = []; for (let d = per.start_date; d <= per.end_date; d = addDays(d, 1)) days.push(d);
   const A = {}; assigns.forEach((a) => (A[a.employee_id + a.work_date] = a.type));
   const emps = [...snap.employees].sort((a, b) => (a.position_id + a.name).localeCompare(b.position_id + b.name, "pt-BR"));
@@ -526,7 +635,13 @@ async function scheduleView(per, g) {
   let last = "", rows = "";
   emps.forEach((e) => {
     if (e.position_id !== last) { last = e.position_id; rows += `<tr class="grp"><td colspan="${days.length + 3}">${esc(posName[e.position_id] || e.position_id)}</td></tr>`; }
-    const cells = days.map((d) => { const t = A[e.id + d], [cls, txt] = sym[t] || ["O", "?"]; return `<td><div class="c ${cls} ${wdOf(d) === 6 ? "sun" : ""}" title="${esc(e.name)} ${br(d)}">${txt}</div></td>`; }).join("");
+    const cells = days.map((d) => {
+      const t = A[e.id + d], sid = ASH[e.id + d], sh = SH[sid];
+      let [cls, txt] = sym[t] || ["O", "?"];
+      let tip = `${e.name} ${br(d)}`;
+      if (sh) { txt = AB[sid]; tip += ` · ${sh.name} ${hhmm(sh.start_time)}–${hhmm(sh.end_time)}`; if (shiftInfo(sh).isNight) cls += " N"; }
+      return `<td><div class="c ${cls} ${wdOf(d) === 6 ? "sun" : ""}" title="${esc(tip)}">${esc(txt)}</div></td>`;
+    }).join("");
     const rest = days.filter((d) => A[e.id + d] === "REST").length, sun = days.filter((d) => wdOf(d) === 6 && A[e.id + d] === "WORK").length;
     rows += `<tr><td class="nm">${esc(e.name)}</td>${cells}<td class="tot">${rest}</td><td class="tot">${sun}</td></tr>`;
   });
@@ -538,7 +653,7 @@ async function scheduleView(per, g) {
     : nErr ? `<div class="panel"><p class="err">${nErr} erro(s) encontrados pelo validador.</p></div>`
     : `<div class="panel"><b style="color:var(--teal)">✓ Escala sem erros:</b> folgas, horas, dias seguidos, domingos e cobertura conferidos.</div>`;
   return `${verdict}
-    <div class="legend"><span><i style="background:var(--work)"></i>Trabalho</span><span><i style="background:var(--teal)"></i>Folga</span><span><i style="background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)"></i>Ausência</span><span><i style="border:1px dashed var(--line)"></i>Fora do contrato</span><span><i style="background:var(--band);outline:1px solid var(--line)"></i>Feriado (fechado)</span></div>
+    <div class="legend"><span><i style="background:var(--work)"></i>Trabalho</span><span><i style="background:var(--teal)"></i>Folga</span><span><i style="background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)"></i>Ausência</span><span><i style="border:1px dashed var(--line)"></i>Fora do contrato</span><span><i style="background:var(--band);outline:1px solid var(--line)"></i>Feriado (fechado)</span>${shifts.filter((x) => assigns.some((a) => a.shift_template_id === x.id)).map((x) => `<span><b>${esc(AB[x.id])}</b> = ${esc(x.name)} ${hhmm(x.start_time)}–${hhmm(x.end_time)}</span>`).join("")}</div>
     <div class="scroll"><table class="grid"><thead><tr><th class="nm">Pessoa</th>${days.map((d) => `<th class="${wdOf(d) === 6 ? "sun" : ""}">${WD[wdOf(d)]}<br>${parse(d).getDate()}</th>`).join("")}<th>Folgas</th><th>Dom.</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="panel"><h3 style="margin-bottom:10px">Ocorrências</h3>${issues.length ? `<ul class="iss">${issues.map((i) => `<li><span class="tag ${i.severity}">${LBL[i.severity]}</span><span>${esc(i.message)}</span></li>`).join("")}</ul>` : `<p class="muted">Nenhuma.</p>`}</div>`;
 }
@@ -550,12 +665,13 @@ const RULES = {
   MAX_DAILY_HOURS: { label: "Jornada diária máxima", key: "hours", fmt: (v) => `${String(v).replace(".", ",")}h`, weaker: "higher", step: 0.25, min: 1, max: 24 },
   MAX_CONSECUTIVE_WORK_DAYS: { label: "Máximo de dias seguidos de trabalho", key: "days", fmt: (v) => `${v} dias`, weaker: "higher", step: 1, min: 1, max: 13 },
   SUNDAY_REST_FREQUENCY: { label: "Folga no domingo: no mínimo 1 a cada", key: "every_n_sundays", fmt: (v) => `${v} domingos`, weaker: "higher", step: 1, min: 1, max: 10 },
+  MIN_REST_BETWEEN_SHIFTS: { label: "Descanso mínimo entre jornadas", key: "hours", fmt: (v) => `${String(v).replace(".", ",")}h`, weaker: "lower", step: 0.5, min: 1, max: 24 },
 };
 // espelha app.default_rule_value no banco
 const defaultRule = (type, date) => ({
   MIN_REST_DAYS_PER_WEEK: date >= "2026-12-16" ? 2 : 1,
   MAX_WEEKLY_HOURS: date >= "2027-12-16" ? 40 : date >= "2026-12-16" ? 42 : 44,
-  MAX_DAILY_HOURS: 8, MAX_CONSECUTIVE_WORK_DAYS: 6, SUNDAY_REST_FREQUENCY: 3,
+  MAX_DAILY_HOURS: 8, MAX_CONSECUTIVE_WORK_DAYS: 6, SUNDAY_REST_FREQUENCY: 3, MIN_REST_BETWEEN_SHIFTS: 11,
 }[type]);
 const isWeaker = (type, v, date) => (RULES[type].weaker === "lower" ? v < defaultRule(type, date) : v > defaultRule(type, date));
 const NATIONAL_HOLIDAYS = [

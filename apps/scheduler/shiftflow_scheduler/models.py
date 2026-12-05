@@ -31,6 +31,7 @@ class RuleType(str, Enum):
     SUNDAY_REST_FREQUENCY = "SUNDAY_REST_FREQUENCY"          # params: {"every_n_sundays": int}
     MAX_WEEKLY_HOURS = "MAX_WEEKLY_HOURS"                    # params: {"hours": float}
     MAX_DAILY_HOURS = "MAX_DAILY_HOURS"                      # params: {"hours": float}
+    MIN_REST_BETWEEN_SHIFTS = "MIN_REST_BETWEEN_SHIFTS"      # params: {"hours": float}
 
 
 REQUIRED_PARAMS: dict[RuleType, tuple[str, type]] = {
@@ -39,7 +40,78 @@ REQUIRED_PARAMS: dict[RuleType, tuple[str, type]] = {
     RuleType.SUNDAY_REST_FREQUENCY: ("every_n_sundays", int),
     RuleType.MAX_WEEKLY_HOURS: ("hours", float),
     RuleType.MAX_DAILY_HOURS: ("hours", float),
+    RuleType.MIN_REST_BETWEEN_SHIFTS: ("hours", float),
 }
+
+NIGHT_START = 22 * 60  # 22h
+NIGHT_END = 5 * 60     # 5h
+NIGHT_HOUR_FACTOR = 60 / 52.5  # hora noturna reduzida: 52min30s contam como 1h
+
+
+def _hhmm(v: str) -> int:
+    h, m = v.split(":")[:2]
+    h, m = int(h), int(m)
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError(f"horário inválido: {v}")
+    return h * 60 + m
+
+
+class Shift(BaseModel):
+    """Turno com horário local. Se a saída é antes da entrada, o turno passa da meia-noite."""
+
+    id: str           # código estável dentro da unidade (ex.: "manha")
+    name: str
+    start: str        # "HH:MM"
+    end: str          # "HH:MM"
+    break_minutes: int = 0
+
+    @model_validator(mode="after")
+    def _check(self) -> "Shift":
+        a, b = _hhmm(self.start), _hhmm(self.end)
+        if a == b:
+            raise ValueError(f"turno {self.name}: entrada e saída iguais")
+        if self.break_minutes < 0 or self.break_minutes >= self.span_min:
+            raise ValueError(f"turno {self.name}: intervalo inválido")
+        return self
+
+    @property
+    def start_min(self) -> int:
+        return _hhmm(self.start)
+
+    @property
+    def span_min(self) -> int:
+        """Da entrada à saída, incluindo o intervalo."""
+        return (_hhmm(self.end) - _hhmm(self.start)) % 1440
+
+    @property
+    def crosses_midnight(self) -> bool:
+        return self.start_min + self.span_min > 1440
+
+    @property
+    def work_min(self) -> int:
+        return self.span_min - self.break_minutes
+
+    @property
+    def night_min(self) -> int:
+        """Minutos entre 22h e 5h dentro do turno (conservador: não desconta o intervalo)."""
+        total = 0
+        for k in range(self.span_min):
+            t = (self.start_min + k) % 1440
+            if t >= NIGHT_START or t < NIGHT_END:
+                total += 1
+        return min(total, self.work_min)
+
+    @property
+    def effective_min(self) -> int:
+        """Duração para limites de jornada, com a hora noturna reduzida."""
+        return self.work_min + round(self.night_min * (NIGHT_HOUR_FACTOR - 1))
+
+    @property
+    def is_night(self) -> bool:
+        return self.night_min >= 60
+
+    def label(self) -> str:
+        return f"{self.name} ({self.start}–{self.end})"
 
 
 class Absence(BaseModel):
@@ -75,6 +147,7 @@ class Employee(BaseModel):
     contract_end: date | None = None
     daily_hours: float = 8.0
     work_days_per_week: int = 5  # meta contratual de dias trabalhados por semana
+    allowed_shifts: list[str] = Field(default_factory=list)  # vazio = qualquer turno da unidade
     absences: list[Absence] = Field(default_factory=list)
     preferences: Preference = Field(default_factory=Preference)
 
@@ -89,6 +162,7 @@ class HistoryDay(BaseModel):
     employee_id: str
     date: date
     type: DayType
+    shift_id: str | None = None
 
 
 class CoverageRequirement(BaseModel):
@@ -103,6 +177,7 @@ class CoverageRequirement(BaseModel):
     max: int | None = None
     weekdays: list[int] = Field(default_factory=list)
     dates: list[date] = Field(default_factory=list)
+    shift_id: str | None = None  # None = o dia todo; senão, só quem trabalha naquele turno
 
     def applies_to(self, d: date) -> bool:
         if not self.weekdays and not self.dates:
@@ -186,6 +261,8 @@ class SoftWeights(BaseModel):
     sunday_balance: int = 5           # diferença entre quem mais e menos trabalha domingos
     paired_rest: int = 2              # bônus por folgas em dias seguidos
     stability: int = 20               # mudança em relação a uma escala de referência
+    shift_change: int = 3             # trocar de turno de um dia para o outro
+    night_balance: int = 4            # diferença de noites entre quem faz rodízio
     # preferência individual usa Preference.weight
 
 
@@ -199,6 +276,7 @@ class ScheduleInput(BaseModel):
     rules: list[RuleVersion]
     rest_day_rules: list[RestDayRule] = Field(default_factory=list)
     holidays: list[Holiday] = Field(default_factory=list)
+    shifts: list[Shift] = Field(default_factory=list)
     history: list[HistoryDay] = Field(default_factory=list)
     baseline: list[HistoryDay] = Field(default_factory=list)  # escala anterior para estabilidade
     weights: SoftWeights = Field(default_factory=SoftWeights)
@@ -214,6 +292,16 @@ class ScheduleInput(BaseModel):
         ids = [e.id for e in self.employees]
         if len(ids) != len(set(ids)):
             raise ValueError("ids de funcionários duplicados")
+        sids = [x.id for x in self.shifts]
+        if len(sids) != len(set(sids)):
+            raise ValueError("códigos de turno duplicados")
+        for e in self.employees:
+            bad = [x for x in e.allowed_shifts if x not in sids]
+            if bad:
+                raise ValueError(f"{e.name}: turno desconhecido {bad[0]}")
+        for c in self.coverage:
+            if c.shift_id and c.shift_id not in sids:
+                raise ValueError(f"cobertura refere turno desconhecido: {c.shift_id}")
         known = set(ids)
         for h in self.history:
             if h.employee_id not in known:
@@ -247,6 +335,7 @@ class Assignment(BaseModel):
     date: date
     type: DayType
     absence_type: str | None = None
+    shift_id: str | None = None
 
 
 class SolveStatus(str, Enum):

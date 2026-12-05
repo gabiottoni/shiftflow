@@ -13,6 +13,11 @@ from datetime import date, timedelta
 
 from .models import Assignment, DayType, Employee, Issue, RuleType, ScheduleInput
 from .rules import (
+    allowed_shifts,
+    day_minutes,
+    gap_minutes,
+    history_shift_index,
+    shifts_by_id,
     forced_day,
     coverage_bounds,
     fixed_state,
@@ -39,6 +44,8 @@ class _Timeline:
         self.by_key: dict[tuple[str, date], list[Assignment]] = defaultdict(list)
         for a in assignments:
             self.by_key[(a.employee_id, a.date)].append(a)
+        self.shifts = shifts_by_id(inp)
+        self.hist_shift = history_shift_index(inp)
 
     def get(self, emp_id: str, d: date) -> DayType | None:
         """None = desconhecido (antes do período sem histórico, ou depois do período)."""
@@ -51,6 +58,20 @@ class _Timeline:
 
     def is_work(self, emp_id: str, d: date) -> bool:
         return self.get(emp_id, d) == DayType.WORK
+
+    def shift(self, emp_id: str, d: date):
+        """Turno do dia (objeto Shift) ou None."""
+        if self.inp.period_start <= d <= self.inp.period_end:
+            items = self.by_key.get((emp_id, d))
+            sid = items[0].shift_id if items else None
+        elif d < self.inp.period_start:
+            sid = self.hist_shift.get((emp_id, d))
+        else:
+            sid = None
+        return self.shifts.get(sid) if sid else None
+
+    def minutes(self, emp: Employee, d: date) -> int:
+        return day_minutes(emp, self.shift(emp.id, d)) if self.is_work(emp.id, d) else 0
 
 
 def validate(inp: ScheduleInput, assignments: list[Assignment]) -> list[Issue]:
@@ -113,6 +134,7 @@ def validate(inp: ScheduleInput, assignments: list[Assignment]) -> list[Issue]:
         issues += _check_preferences(inp, tl, emp)
         issues += _check_history(inp, tl, emp)
         issues += _check_forced_days(inp, tl, emp)
+        issues += _check_shifts(inp, tl, emp)
 
     # 2b. Feriados com a unidade aberta: quem trabalha precisa de folga compensatória ou pagamento em dobro
     for h in inp.holidays:
@@ -128,6 +150,21 @@ def validate(inp: ScheduleInput, assignments: list[Assignment]) -> list[Issue]:
     # 3. Cobertura -------------------------------------------------------------
     positions = sorted({e.position_id for e in inp.employees} | {c.position_id for c in inp.coverage})
     for d in days:
+        for pos in positions:
+            for sh in inp.shifts:
+                lo, hi = coverage_bounds(inp, pos, d, sh.id)
+                if lo == 0 and hi is None:
+                    continue
+                n = sum(1 for e in inp.employees if e.position_id == pos and tl.is_work(e.id, d)
+                        and tl.shift(e.id, d) is not None and tl.shift(e.id, d).id == sh.id)
+                if n < lo:
+                    issues.append(Issue(code="COVERAGE_BELOW_MIN", severity="ERROR",
+                                        message=f"Cobertura de {pos} no turno {sh.name} em {_fmt(d)}: {n} de {lo} mínimo.",
+                                        position_id=pos, dates=[d]))
+                if hi is not None and n > hi:
+                    issues.append(Issue(code="COVERAGE_ABOVE_MAX", severity="ERROR",
+                                        message=f"Cobertura de {pos} no turno {sh.name} em {_fmt(d)}: {n} acima do máximo {hi}.",
+                                        position_id=pos, dates=[d]))
         for pos in positions:
             lo, hi = coverage_bounds(inp, pos, d)
             n = sum(1 for e in inp.employees if e.position_id == pos and tl.is_work(e.id, d))
@@ -151,13 +188,13 @@ def _check_daily_hours(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list
         if not tl.is_work(emp.id, d):
             continue
         r = resolve(inp, RuleType.MAX_DAILY_HOURS, d, emp)
-        if r and emp.daily_hours > r.params["hours"] + 1e-9:
+        if r and tl.minutes(emp, d) > round(r.params["hours"] * 60):
             bad.append(d)
             rule_id, limit = r.id, r.params["hours"]
     if bad:
         out.append(Issue(code="MAX_DAILY_HOURS", severity="ERROR",
-                         message=f"{emp.name}: jornada diária de {emp.daily_hours:g}h acima do limite "
-                                 f"de {limit:g}h em {len(bad)} dia(s).",
+                         message=f"{emp.name}: jornada diária acima do limite de {limit:g}h "
+                                 f"(com hora noturna reduzida) em {len(bad)} dia(s).",
                          employee_id=emp.id, dates=bad, rule_version_id=rule_id))
     return out
 
@@ -186,9 +223,10 @@ def _check_weeks(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue
                                  employee_id=emp.id, dates=week, rule_version_id=r.id))
 
         max_h, r = strictest(inp, RuleType.MAX_WEEKLY_HOURS, week, emp)
-        if max_h is not None and work * emp.daily_minutes > round(max_h * 60):
+        week_min = sum(tl.minutes(emp, d) for d in week)
+        if max_h is not None and week_min > round(max_h * 60):
             out.append(Issue(code="MAX_WEEKLY_HOURS", severity="ERROR",
-                             message=f"{emp.name}: {work * emp.daily_hours:g}h na semana de "
+                             message=f"{emp.name}: {week_min / 60:.1f}h na semana de "
                                      f"{_fmt(week[0])}; limite {max_h:g}h.",
                              employee_id=emp.id, dates=week, rule_version_id=r.id))
 
@@ -287,4 +325,49 @@ def _check_forced_days(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list
         out.append(Issue(code="NO_REST_DAY", severity="ERROR",
                          message=f"{emp.name}: folga em dia marcado como “sem folga” ({len(rested_on_blocked)} dia(s)).",
                          employee_id=emp.id, dates=rested_on_blocked))
+    return out
+
+
+def _check_shifts(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    """Turno informado e permitido, 11h entre jornadas e 24h+11h em volta da folga."""
+    if not inp.shifts:
+        return []
+    out: list[Issue] = []
+    allowed = {sh.id for sh in allowed_shifts(inp, emp)}
+    for d in inp.period_days():
+        if not tl.is_work(emp.id, d):
+            continue
+        sh = tl.shift(emp.id, d)
+        if sh is None:
+            out.append(Issue(code="SHIFT_MISSING", severity="ERROR",
+                             message=f"{emp.name}: dia de trabalho sem turno em {_fmt(d)}.",
+                             employee_id=emp.id, dates=[d]))
+        elif sh.id not in allowed:
+            out.append(Issue(code="SHIFT_NOT_ALLOWED", severity="ERROR",
+                             message=f"{emp.name}: turno {sh.name} em {_fmt(d)} não está entre os turnos dela.",
+                             employee_id=emp.id, dates=[d]))
+
+    for d in inp.period_days():
+        r = resolve(inp, RuleType.MIN_REST_BETWEEN_SHIFTS, d, emp)
+        nxt = tl.shift(emp.id, d) if tl.is_work(emp.id, d) else None
+        if not r or nxt is None:
+            continue
+        need = round(r.params["hours"] * 60)
+        p1 = d - timedelta(days=1)
+        prev = tl.shift(emp.id, p1) if tl.is_work(emp.id, p1) else None
+        if prev is not None and gap_minutes(prev, nxt, 1) < need:
+            g = gap_minutes(prev, nxt, 1)
+            out.append(Issue(code="MIN_REST_BETWEEN_SHIFTS", severity="ERROR",
+                             message=f"{emp.name}: só {g // 60}h{g % 60:02d} de descanso entre {prev.name} "
+                                     f"({_fmt(p1)}) e {nxt.name} ({_fmt(d)}); mínimo {r.params['hours']:g}h.",
+                             employee_id=emp.id, dates=[p1, d], rule_version_id=r.id))
+        p2 = d - timedelta(days=2)
+        if tl.get(emp.id, p1) == DayType.REST and tl.is_work(emp.id, p2):
+            prev2 = tl.shift(emp.id, p2)
+            if prev2 is not None and gap_minutes(prev2, nxt, 2) < need + 1440:
+                g = gap_minutes(prev2, nxt, 2)
+                out.append(Issue(code="WEEKLY_REST_HOURS", severity="ERROR",
+                                 message=f"{emp.name}: a folga de {_fmt(p1)} ficou com só {g // 60}h de descanso "
+                                         f"entre jornadas; mínimo {24 + r.params['hours']:g}h (24h + interjornada).",
+                                 employee_id=emp.id, dates=[p2, p1, d], rule_version_id=r.id))
     return out

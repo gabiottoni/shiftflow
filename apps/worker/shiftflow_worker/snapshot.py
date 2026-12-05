@@ -23,7 +23,7 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
     cur = conn.cursor(row_factory=dict_row)
 
     cur.execute(
-        """select p.id, p.tenant_id, p.establishment_id, p.start_date, p.end_date, e.week_start
+        """select p.id, p.tenant_id, p.establishment_id, p.start_date, p.end_date, e.week_start, e.timezone
            from public.schedule_periods p
            join public.establishments e on e.tenant_id = p.tenant_id and e.id = p.establishment_id
            where p.id = %s""",
@@ -34,9 +34,21 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
         raise ValueError(f"período {period_id} não encontrado")
     tenant, est = period["tenant_id"], period["establishment_id"]
     start, end = period["start_date"], period["end_date"]
+    period_tz = period["timezone"]
 
     cur.execute("select id, code from public.job_positions where tenant_id = %s", (tenant,))
     pos_code = {r["id"]: r["code"] for r in cur.fetchall()}
+
+    # ---- turnos ativos da unidade (código estável como id no motor)
+    cur.execute(
+        """select id, code, name, start_time, end_time, break_minutes from public.shift_templates
+           where tenant_id = %s and establishment_id = %s and active order by start_time""",
+        (tenant, est),
+    )
+    shift_rows = cur.fetchall()
+    shift_code = {r["id"]: r["code"] for r in shift_rows}
+    shifts = [{"id": r["code"], "name": r["name"], "start": r["start_time"].strftime("%H:%M"),
+               "end": r["end_time"].strftime("%H:%M"), "break_minutes": r["break_minutes"]} for r in shift_rows]
 
     # ---- regras aprovadas (plataforma + tenant) que tocam o período ou o histórico
     cur.execute(
@@ -91,6 +103,7 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
             "work_days_per_week": r["work_days_per_week"],
             "absences": [],
             "preferences": {},
+            "allowed_shifts": [],
         }
 
     if employees:
@@ -106,6 +119,15 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
                 "start": r["start_date"].isoformat(), "end": r["end_date"].isoformat(), "type": r["type"],
             })
         cur.execute(
+            """select employee_id, shift_template_id from public.employee_allowed_shifts
+               where tenant_id = %s and employee_id = any(%s::uuid[])""",
+            (tenant, ids),
+        )
+        for r in cur.fetchall():
+            code = shift_code.get(r["shift_template_id"])
+            if code:  # turno inativo é ignorado
+                employees[str(r["employee_id"])]["allowed_shifts"].append(code)
+        cur.execute(
             """select employee_id, rest_weekdays, weight from public.employee_preferences
                where tenant_id = %s and employee_id = any(%s::uuid[])""",
             (tenant, ids),
@@ -117,7 +139,8 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
 
     # ---- cobertura
     cur.execute(
-        """select job_position_id, min_staff, max_staff, weekdays, specific_date, effective_from, effective_to
+        """select job_position_id, min_staff, max_staff, weekdays, specific_date, effective_from, effective_to,
+                  shift_template_id
            from public.coverage_requirements
            where tenant_id = %s and establishment_id = %s
              and effective_from <= %s and (effective_to is null or effective_to >= %s)""",
@@ -125,8 +148,11 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
     )
     coverage = []
     for r in cur.fetchall():
+        if r["shift_template_id"] and r["shift_template_id"] not in shift_code:
+            continue  # cobertura de turno desativado
         item: dict[str, Any] = {"position_id": pos_code[r["job_position_id"]], "min": r["min_staff"],
-                                "max": r["max_staff"], "weekdays": [], "dates": []}
+                                "max": r["max_staff"], "weekdays": [], "dates": [],
+                                "shift_id": shift_code.get(r["shift_template_id"])}
         eff_from, eff_to = r["effective_from"], r["effective_to"]
         if r["specific_date"]:
             item["dates"] = [r["specific_date"].isoformat()]
@@ -152,8 +178,9 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
           where p.tenant_id = %s and p.establishment_id = %s and p.status <> 'ARCHIVED'
           order by sp.period_id, sp.version desc
         )
-        select a.employee_id, a.work_date, a.type
+        select a.employee_id, a.work_date, a.type, st.code as shift_code
         from public.schedule_assignments a join latest l on l.generation_id = a.generation_id
+        left join public.shift_templates st on st.id = a.shift_template_id
         where a.work_date between %s and %s and a.employee_id = any(%s::uuid[])"""
     ids = list(employees)
     lookback = 7
@@ -164,11 +191,11 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
             lookback = max(lookback, 7 * int(r["params"]["every_n_sundays"]))
 
     cur.execute(published_sql, (tenant, est, start - timedelta(days=lookback), start - timedelta(days=1), ids))
-    history = [{"employee_id": str(r["employee_id"]), "date": r["work_date"].isoformat(), "type": r["type"]}
-               for r in cur.fetchall()]
+    history = [{"employee_id": str(r["employee_id"]), "date": r["work_date"].isoformat(), "type": r["type"],
+                "shift_id": r["shift_code"]} for r in cur.fetchall()]
     cur.execute(published_sql, (tenant, est, start, end, ids))
-    baseline = [{"employee_id": str(r["employee_id"]), "date": r["work_date"].isoformat(), "type": r["type"]}
-                for r in cur.fetchall()]
+    baseline = [{"employee_id": str(r["employee_id"]), "date": r["work_date"].isoformat(), "type": r["type"],
+                 "shift_id": r["shift_code"]} for r in cur.fetchall()]
 
     # ---- dias de folga (fixa / proibida) e feriados da unidade
     cur.execute(
@@ -195,6 +222,8 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
 
     snapshot = {
         "establishment_id": str(est),
+        "timezone": period_tz,
+        "shifts": shifts,
         "period_start": start.isoformat(),
         "period_end": end.isoformat(),
         "week_start": period["week_start"],
@@ -206,5 +235,6 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
         "history": history,
         "baseline": baseline,
     }
-    ScheduleInput.model_validate(snapshot)  # falha cedo se o banco tiver dado inconsistente
+    # o motor não conhece "timezone": fica só no snapshot, para o worker gravar os horários
+    ScheduleInput.model_validate({k: v for k, v in snapshot.items() if k != "timezone"})
     return snapshot

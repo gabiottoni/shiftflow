@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Iterable
 
-from .models import DayType, Employee, RuleType, RuleVersion, ScheduleInput
+from .models import DayType, Employee, RuleType, RuleVersion, ScheduleInput, Shift
 
 STRICTEST_IS_MAX = {RuleType.MIN_REST_DAYS_PER_WEEK}
 PARAM_KEY = {
@@ -18,6 +18,7 @@ PARAM_KEY = {
     RuleType.SUNDAY_REST_FREQUENCY: "every_n_sundays",
     RuleType.MAX_WEEKLY_HOURS: "hours",
     RuleType.MAX_DAILY_HOURS: "hours",
+    RuleType.MIN_REST_BETWEEN_SHIFTS: "hours",
 }
 
 
@@ -128,13 +129,15 @@ def history_index(inp: ScheduleInput) -> dict[tuple[str, date], DayType]:
     return {(h.employee_id, h.date): h.type for h in inp.history}
 
 
-def coverage_bounds(inp: ScheduleInput, position_id: str, d: date) -> tuple[int, int | None]:
-    """Mínimo e máximo exigidos para uma função num dia (o mais restritivo)."""
+def coverage_bounds(inp: ScheduleInput, position_id: str, d: date,
+                    shift_id: str | None = None) -> tuple[int, int | None]:
+    """Mínimo e máximo exigidos para uma função num dia, no dia todo (shift_id=None)
+    ou num turno específico. Vale o mais restritivo."""
     lo, hi = 0, None
     if closed_on(inp, d):
         return 0, None
     for c in inp.coverage:
-        if c.position_id != position_id or not c.applies_to(d):
+        if c.position_id != position_id or c.shift_id != shift_id or not c.applies_to(d):
             continue
         lo = max(lo, c.min)
         if c.max is not None:
@@ -157,3 +160,31 @@ def forced_day(inp: ScheduleInput, emp: Employee, d: date) -> tuple[str | None, 
     if len(kinds) > 1:
         return "CONFLICT", chosen[0].id
     return ("WORK" if kinds == {"NO_REST"} else "REST"), chosen[0].id
+
+
+def shifts_by_id(inp: ScheduleInput) -> dict[str, Shift]:
+    return {s.id: s for s in inp.shifts}
+
+
+def allowed_shifts(inp: ScheduleInput, emp: Employee) -> list[Shift]:
+    """Turnos que a pessoa pode fazer. Sem turnos cadastrados, lista vazia."""
+    if not inp.shifts:
+        return []
+    if emp.allowed_shifts:
+        ids = set(emp.allowed_shifts)
+        return [s for s in inp.shifts if s.id in ids]
+    return list(inp.shifts)
+
+
+def gap_minutes(prev: Shift, nxt: Shift, days_between: int = 1) -> int:
+    """Minutos entre a saída de `prev` e a entrada de `nxt`, `days_between` dias depois."""
+    return days_between * 1440 + nxt.start_min - (prev.start_min + prev.span_min)
+
+
+def day_minutes(emp: Employee, shift: Shift | None) -> int:
+    """Minutos que contam para os limites de jornada num dia de trabalho."""
+    return shift.effective_min if shift else emp.daily_minutes
+
+
+def history_shift_index(inp: ScheduleInput) -> dict[tuple[str, date], str]:
+    return {(h.employee_id, h.date): h.shift_id for h in inp.history if h.shift_id}

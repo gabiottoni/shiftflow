@@ -18,7 +18,9 @@ import os
 import sys
 import time
 import traceback
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -51,21 +53,40 @@ def process_one(conn: psycopg.Connection, time_limit: float = 60.0) -> str | Non
                 (Jsonb(snapshot), _hash(snapshot), gen_id),
             )
 
-        inp = ScheduleInput.model_validate({**snapshot, "time_limit_seconds": time_limit})
+        engine_input = {k: v for k, v in snapshot.items() if k != "timezone"}
+        inp = ScheduleInput.model_validate({**engine_input, "time_limit_seconds": time_limit})
         result = generate(inp)
 
         with conn.transaction():
             pos = dict(conn.execute("select code, id from public.job_positions where tenant_id = %s",
                                     (tenant_id,)).fetchall())
+            est_id = snapshot["establishment_id"]
+            shift_ids = dict(conn.execute(
+                "select code, id from public.shift_templates where tenant_id = %s and establishment_id = %s",
+                (tenant_id, est_id)).fetchall())
+            shifts = {sh.id: sh for sh in inp.shifts}
+            tz = ZoneInfo(snapshot.get("timezone") or "America/Sao_Paulo")
+
+            def times(a):
+                """Início e fim reais (timestamptz) no fuso da unidade; o fim pode cair no dia seguinte."""
+                sh = shifts.get(a.shift_id) if a.shift_id else None
+                if not sh:
+                    return None, None
+                h, m = map(int, sh.start.split(":"))
+                st = datetime(a.date.year, a.date.month, a.date.day, h, m, tzinfo=tz)
+                return st, st + timedelta(minutes=sh.span_min)
+
             emp_ids = {e["id"] for e in snapshot["employees"]}
             rule_ids = {r["id"] for r in snapshot["rules"]}
 
             with conn.cursor() as cur:
                 cur.executemany(
                     """insert into public.schedule_assignments
-                         (tenant_id, generation_id, employee_id, work_date, type, absence_type)
-                       values (%s, %s, %s, %s, %s, %s)""",
-                    [(tenant_id, gen_id, a.employee_id, a.date, a.type.value, a.absence_type)
+                         (tenant_id, generation_id, employee_id, work_date, type, absence_type,
+                          shift_template_id, starts_at, ends_at)
+                       values (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    [(tenant_id, gen_id, a.employee_id, a.date, a.type.value, a.absence_type,
+                      shift_ids.get(a.shift_id) if a.shift_id else None, *times(a))
                      for a in result.assignments],
                 )
                 cur.executemany(

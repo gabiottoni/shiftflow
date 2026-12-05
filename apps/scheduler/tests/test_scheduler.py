@@ -406,3 +406,175 @@ def test_validator_flags_work_on_closed_holiday():
     a = [Assignment(employee_id=x.employee_id, date=x.date, type=DayType.WORK if x.date == date(2027, 2, 3) else x.type)
          for x in generate(inp).assignments]
     assert "HOLIDAY_CONFLICT" in {i.code for i in errors(validate(inp, a))}
+
+
+# ---------------------------------------------------------------- turnos
+
+SHIFTS = [
+    {"id": "manha", "name": "Manhã", "start": "06:00", "end": "14:20", "break_minutes": 60},
+    {"id": "tarde", "name": "Tarde", "start": "14:00", "end": "22:20", "break_minutes": 60},
+    {"id": "noite", "name": "Noite", "start": "22:00", "end": "06:00", "break_minutes": 60},
+]
+RULES_11H = BASE_RULES + [{"id": "inter", "rule_type": "MIN_REST_BETWEEN_SHIFTS", "params": {"hours": 11},
+                           "effective_from": "2026-01-01"}]
+
+
+def shift_input(n=6, weeks=2, coverage=None, **extra):
+    inp = make_input(n_emps=n, weeks=weeks, rules=RULES_11H, shifts=SHIFTS,
+                     coverage=coverage if coverage is not None else [
+                         {"position_id": "caixa", "min": 1, "shift_id": "manha"},
+                         {"position_id": "caixa", "min": 1, "shift_id": "tarde"},
+                         {"position_id": "caixa", "min": 1, "shift_id": "noite"}], **extra)
+    return inp
+
+
+def shift_grid(res):
+    return {(a.employee_id, a.date): a.shift_id for a in res.assignments}
+
+
+def test_shift_math_night_and_midnight():
+    from shiftflow_scheduler.models import Shift
+    n = Shift(id="n", name="Noite", start="22:00", end="06:00", break_minutes=60)
+    assert n.crosses_midnight and n.work_min == 420 and n.night_min == 420
+    assert n.effective_min == 480  # 7h de relógio = 8h com hora noturna reduzida
+    m = Shift(id="m", name="Manhã", start="06:00", end="14:20", break_minutes=60)
+    assert not m.crosses_midnight and m.effective_min == 440
+
+
+def test_every_work_day_gets_an_allowed_shift():
+    inp = shift_input()
+    res = generate(inp)
+    assert res.publishable
+    for a in res.assignments:
+        assert (a.shift_id is not None) == (a.type == DayType.WORK)
+
+
+def test_fixed_shift_employee_always_same_shift():
+    inp = shift_input()
+    inp.employees[0].allowed_shifts = ["manha"]
+    res = generate(inp)
+    sg = shift_grid(res)
+    assert {sg[("e0", d)] for d in inp.period_days() if sg[("e0", d)]} == {"manha"}
+
+
+def test_coverage_per_shift():
+    cov = [{"position_id": "caixa", "min": 2, "shift_id": "manha"}, {"position_id": "caixa", "min": 1, "shift_id": "tarde"}]
+    inp = make_input(n_emps=6, rules=RULES_11H, shifts=SHIFTS[:2], coverage=cov)
+    res = generate(inp)
+    assert res.publishable
+    sg = shift_grid(res)
+    for d in inp.period_days():
+        assert sum(sg[(e.id, d)] == "manha" for e in inp.employees) >= 2
+        assert sum(sg[(e.id, d)] == "tarde" for e in inp.employees) >= 1
+
+
+def test_eleven_hours_between_shifts():
+    inp = shift_input(n=7)
+    res = generate(inp)
+    assert res.publishable
+    sg = shift_grid(res)
+    days = inp.period_days()
+    for e in inp.employees:
+        for d0, d1 in zip(days, days[1:]):
+            # noite (sai 6h) seguida de manhã (entra 6h) ou tarde (14h) no dia seguinte é proibido
+            if sg[(e.id, d0)] == "noite":
+                assert sg[(e.id, d1)] in (None, "noite")
+            # tarde (sai 22h20) seguida de manhã (6h) dá só 7h40
+            if sg[(e.id, d0)] == "tarde":
+                assert sg[(e.id, d1)] != "manha"
+
+
+def test_weekly_rest_has_35_hours_around_single_rest_day():
+    inp = shift_input(n=7)
+    res = generate(inp)
+    g, sg = grid(res), shift_grid(res)
+    days = inp.period_days()
+    from shiftflow_scheduler.models import Shift
+    S = {s["id"]: Shift(**s) for s in SHIFTS}
+    for e in inp.employees:
+        for i in range(1, len(days) - 1):
+            a, mid, b = days[i - 1], days[i], days[i + 1]
+            if g[(e.id, mid)] == DayType.REST and sg[(e.id, a)] and sg[(e.id, b)]:
+                gap = 2 * 1440 + S[sg[(e.id, b)]].start_min - (S[sg[(e.id, a)]].start_min + S[sg[(e.id, a)]].span_min)
+                assert gap >= 35 * 60
+
+
+def test_history_night_shift_blocks_morning_on_first_day():
+    start = date(2027, 2, 1)
+    hist = [{"employee_id": "e0", "date": (start - timedelta(days=1)).isoformat(), "type": "WORK", "shift_id": "noite"}]
+    inp = shift_input(history=hist)
+    inp.employees[0].allowed_shifts = ["manha", "noite"]
+    res = generate(inp)
+    assert shift_grid(res)[("e0", start)] in (None, "noite")
+
+
+def test_shift_too_long_with_night_reduction_is_blocked():
+    long_night = [{"id": "noite", "name": "Noite longa", "start": "21:00", "end": "06:00", "break_minutes": 60}]
+    inp = make_input(n_emps=3, rules=RULES_11H, shifts=long_night, coverage=[])
+    res = generate(inp)
+    assert any(i.code == "SHIFT_TOO_LONG" and i.severity == "ERROR" for i in res.issues)
+    assert not res.publishable
+
+
+def test_night_shift_counts_reduced_hours_in_weekly_limit():
+    # 5 noites de 7h de relógio = 40h efetivas: cabe em 42h; com limite de 39h, só 4 noites
+    rules = [r for r in RULES_11H if r["id"] != "h42"] + [
+        {"id": "h39", "rule_type": "MAX_WEEKLY_HOURS", "params": {"hours": 39}, "effective_from": "2026-01-01"}]
+    inp = make_input(n_emps=4, rules=rules, shifts=[SHIFTS[2]], coverage=[])
+    res = generate(inp)
+    sg = shift_grid(res)
+    for e in inp.employees:
+        assert sum(1 for d in inp.period_days()[:7] if sg[(e.id, d)] == "noite") <= 4
+
+
+def test_shift_coverage_gap_is_explained_with_shift_name():
+    cov = [{"position_id": "caixa", "min": 3, "shift_id": "noite"}]
+    inp = make_input(n_emps=3, rules=RULES_11H, shifts=SHIFTS, coverage=cov)
+    res = generate(inp)
+    assert res.status == SolveStatus.INFEASIBLE
+    assert any("turno Noite" in i.message for i in res.issues if i.code.startswith("COVERAGE_GAP"))
+
+
+def test_validator_catches_manual_interjornada_violation():
+    inp = shift_input(n=7)
+    res = generate(inp)
+    d0, d1 = inp.period_days()[0], inp.period_days()[1]
+    edited = []
+    for a in res.assignments:
+        if a.employee_id == "e0" and a.date == d0:
+            a = Assignment(employee_id="e0", date=d0, type=DayType.WORK, shift_id="tarde")
+        elif a.employee_id == "e0" and a.date == d1:
+            a = Assignment(employee_id="e0", date=d1, type=DayType.WORK, shift_id="manha")
+        edited.append(a)
+    assert "MIN_REST_BETWEEN_SHIFTS" in {i.code for i in errors(validate(inp, edited))}
+
+
+def test_validator_catches_shift_not_allowed_and_missing():
+    inp = shift_input()
+    inp.employees[0].allowed_shifts = ["manha"]
+    res = generate(inp)
+    d0 = next(a.date for a in res.assignments if a.employee_id == "e0" and a.type == DayType.WORK)
+    edited = [Assignment(employee_id=a.employee_id, date=a.date, type=a.type,
+                         shift_id=("noite" if (a.employee_id == "e0" and a.date == d0) else a.shift_id))
+              for a in res.assignments]
+    edited = [Assignment(employee_id=a.employee_id, date=a.date, type=a.type,
+                         shift_id=(None if (a.employee_id == "e1" and a.type == DayType.WORK) else a.shift_id))
+              for a in edited]
+    codes = {i.code for i in errors(validate(inp, edited))}
+    assert {"SHIFT_NOT_ALLOWED", "SHIFT_MISSING"} <= codes
+
+
+def test_fewer_shift_changes_than_random():
+    inp = shift_input(n=7, weeks=2)
+    res = generate(inp)
+    sg = shift_grid(res)
+    days = inp.period_days()
+    changes = sum(1 for e in inp.employees for a, b in zip(days, days[1:])
+                  if sg[(e.id, a)] and sg[(e.id, b)] and sg[(e.id, a)] != sg[(e.id, b)])
+    worked_pairs = sum(1 for e in inp.employees for a, b in zip(days, days[1:]) if sg[(e.id, a)] and sg[(e.id, b)])
+    assert changes <= worked_pairs * 0.25
+
+
+def test_unknown_shift_in_input_rejected():
+    with pytest.raises(ValueError):
+        make_input(shifts=SHIFTS, employees=[{"id": "e0", "name": "A", "position_id": "caixa", "allowed_shifts": ["xx"]}])

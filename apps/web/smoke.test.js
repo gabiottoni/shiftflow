@@ -19,7 +19,7 @@ function makeDb() {
     schedule_generations: [{ id: "g1", period_id: "per1", number: 1, status: "DONE", solver_status: "OPTIMAL", publishable: true, approved_at: null, created_at: "2026-12-04T10:00:00Z",
       input_snapshot: { employees: [{ id: "e1", name: "Ana <b>", position_id: "caixa" }] } }],
     schedule_publications: [],
-    schedule_assignments: ["14","15","16","17","18","19","20"].map((d, i) => ({ employee_id: "e1", generation_id: "g1", work_date: `2026-12-${d}`, type: i > 4 ? "REST" : "WORK" })),
+    schedule_assignments: ["14","15","16","17","18","19","20"].map((d, i) => ({ employee_id: "e1", generation_id: "g1", work_date: `2026-12-${d}`, type: i > 4 ? "REST" : "WORK", shift_template_id: i > 4 ? null : (i === 4 ? "s2" : "s1") })),
     validation_issues: [{ generation_id: "g1", code: "PREFERENCE_UNMET", severity: "WARNING", message: "Aviso <i>teste</i>" }],
     rule_versions: [
       { id: "r1", tenant_id: T, rule_type: "MAX_WEEKLY_HOURS", params: { hours: 42 }, effective_from: "2026-12-16", effective_to: "2027-12-15", source_ref: "EC 141", status: "APPROVED", scope_job_position_id: null },
@@ -28,6 +28,11 @@ function makeDb() {
     ],
     rest_day_rules: [{ id: "d1", establishment_id: E, kind: "NO_REST", weekdays: [5], job_position_id: "p1", employee_id: null }],
     holidays: [{ id: "h1", establishment_id: E, date: "2026-12-25", name: "Natal", closed: true }],
+    shift_templates: [
+      { id: "s1", establishment_id: E, code: "manha", name: "Manhã", start_time: "06:00:00", end_time: "14:20:00", break_minutes: 60, active: true },
+      { id: "s2", establishment_id: E, code: "noite", name: "Noite", start_time: "22:00:00", end_time: "06:00:00", break_minutes: 60, active: true },
+    ],
+    employee_allowed_shifts: [{ tenant_id: T, employee_id: "e1", shift_template_id: "s1" }],
   };
   const calls = [];
   class Q {
@@ -143,7 +148,42 @@ async function run(loggedIn, hash) {
   check("salva cobertura por dia", ins && ins[2].length === 2 && ins[2].some((r) => r.weekdays[0] === 5 && r.min_staff === 3));
   check("sem erros JS (funções)", !t.errors.length);
 
+  t = await run(true, "#periodo/per1");
+  check("grade mostra turno M", [...t.w.document.querySelectorAll(".c")].filter((c) => c.textContent === "M").length === 4);
+  check("noite destacada", t.w.document.querySelectorAll(".c.N").length === 1 && t.w.document.querySelector(".c.N").textContent === "N");
+  check("legenda de turnos", t.text().includes("Manhã 06:00–14:20"));
+
+  t = await run(true, "#funcoes");
+  check("turnos listados com hora noturna", t.text().includes("22:00 às 06:00 (dia seguinte)") && t.text().includes("8h") && t.text().includes("noturno"));
+  check("linhas de cobertura por turno", !!t.w.document.querySelector('[name="s_s1_0"]') && !!t.w.document.querySelector('[name="s_s2_6"]'));
+  const fcs = t.w.document.querySelector("form[data-pos]");
+  fcs.querySelector('[name="s_s2_5"]').value = "2";
+  fcs.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const covIns = t.mock.calls.filter((c) => c[0] === "insert" && c[1] === "coverage_requirements").pop();
+  check("salva cobertura do turno da noite", covIns && covIns[2].some((r) => r.shift_template_id === "s2" && r.weekdays[0] === 5 && r.min_staff === 2));
+  const fsh = t.w.document.getElementById("f-shift");
+  fsh.elements.name.value = "Tarde"; fsh.elements.start.value = "14:00"; fsh.elements.end.value = "22:20"; fsh.elements.brk.value = "60";
+  fsh.dispatchEvent(new t.w.Event("input"));
+  check("prévia do turno", t.w.document.getElementById("shint").textContent.includes("7h20 de trabalho"));
+  fsh.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const shIns = t.mock.calls.find((c) => c[0] === "insert" && c[1] === "shift_templates");
+  check("cria turno", shIns && shIns[2].code === "tarde" && shIns[2].start_time === "14:00");
+  check("sem erros JS (turnos)", !t.errors.length);
+
+  t = await run(true, "#equipe");
+  check("equipe mostra turno fixo", t.text().includes("Fixo: Manhã"));
+  const fesh = t.w.document.getElementById("f-esh");
+  fesh.querySelector('[name=sh][value="s1"]').checked = true; fesh.querySelector('[name=sh][value="s2"]').checked = true;
+  fesh.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const alIns = t.mock.calls.find((c) => c[0] === "insert" && c[1] === "employee_allowed_shifts");
+  check("salva rodízio da pessoa", alIns && alIns[2].length === 2);
+  check("sem erros JS (equipe turnos)", !t.errors.length);
+
   t = await run(true, "#regras");
+  check("regra de 11h na tela", t.text().includes("Descanso mínimo entre jornadas"));
   check("regras: valor e vigência", t.text().includes("42h") && t.text().includes("16/12/2026"));
   check("regras: fundamento escapado", t.html().includes("EC 141 &lt;script&gt;"));
   check("regras: rascunho com aprovar", !!t.w.document.querySelector('[data-ap="r3"]'));

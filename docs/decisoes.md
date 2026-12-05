@@ -52,7 +52,18 @@
   aberta = escala normal, com aviso de quem trabalhou (compensação ou pagamento em dobro).
   Feriados nacionais de dez/2026 e 2027 importáveis; estaduais e municipais manuais.
 
+## Turnos (05/12/2026)
+- Turnos por unidade com entrada, saída e intervalo; turno que passa da meia-noite
+  pertence ao dia em que começa (data operacional), com início/fim reais em timestamptz.
+- Por pessoa: 1 turno permitido = fixo; vários = rodízio; nenhum = qualquer turno.
+- Cobertura por turno (mínimo de pessoas da função em cada turno) além da do dia.
+- Obrigatórias: 11h entre jornadas (CLT art. 66) e 24h + 11h em volta de uma folga
+  isolada (Súmula 110 TST); jornada diária e semanal contam a hora noturna reduzida
+  (22h–5h, 52min30s = 1h). Conservador: o intervalo não é descontado das horas noturnas.
+- Preferências: menos trocas de turno entre dias seguidos; noites divididas de forma justa.
+- A validar com jurídico: prorrogação do horário noturno após as 5h, trabalhador rural
+  (horário noturno diferente), 12x36 e turnos ininterruptos de revezamento (6h).
+
 ## Próximas regras (não feitas ainda)
-- Turnos com horário (início/fim), interjornada de 11h e intervalos.
 - Grupos/equipes fixos e dinâmicos.
 - Cobertura específica para feriados abertos (hoje vale a cobertura do dia da semana).

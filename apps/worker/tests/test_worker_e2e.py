@@ -239,3 +239,41 @@ def test_rest_day_rules_and_holidays_reach_the_engine(conn, wconn):
            and extract(isodow from work_date) = 1""", (gen, bruno))}
     assert bruno_mondays == {"REST"}
     assert ana and caixa
+
+
+def test_shifts_end_to_end_with_real_times(conn, wconn):
+    s = seed(conn)
+    t, est = s["tenant"], s["est"]
+    manha = conn.execute("""insert into public.shift_templates (tenant_id, establishment_id, code, name, start_time, end_time, break_minutes)
+                            values (%s, %s, 'manha', 'Manhã', '06:00', '14:20', 60) returning id""", (t, est)).fetchone()[0]
+    noite = conn.execute("""insert into public.shift_templates (tenant_id, establishment_id, code, name, start_time, end_time, break_minutes)
+                            values (%s, %s, 'noite', 'Noite', '22:00', '06:00', 60) returning id""", (t, est)).fetchone()[0]
+    conn.execute("""insert into public.rule_versions (tenant_id, rule_type, params, effective_from, status, approved_at)
+                    values (%s, 'MIN_REST_BETWEEN_SHIFTS', '{"hours": 11}', '2000-01-01', 'APPROVED', now())""", (t,))
+    fiscal = conn.execute("select id from public.job_positions where tenant_id = %s and code = 'fiscal'", (t,)).fetchone()[0]
+    # Hugo (e08) fixo na noite; Íris (e09) só manhã
+    conn.execute("insert into public.employee_allowed_shifts values (%s, %s, %s), (%s, %s, %s)",
+                 (t, s["emp_ids"]["e08"], noite, t, s["emp_ids"]["e09"], manha))
+    as_user(conn, s["hr_user"])
+    gen = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
+    reset(conn)
+    process_one(wconn, time_limit=30)
+
+    status, solver, snap = conn.execute(
+        "select status, solver_status, input_snapshot from public.schedule_generations where id = %s", (gen,)).fetchone()
+    assert status == "DONE", conn.execute("select error_message from public.schedule_generations where id=%s", (gen,)).fetchone()
+    assert len(snap["shifts"]) == 2 and snap["timezone"] == "America/Sao_Paulo"
+    rows = conn.execute(
+        """select employee_id, work_date, type, shift_template_id, starts_at, ends_at
+           from public.schedule_assignments where generation_id = %s""", (gen,)).fetchall()
+    hugo = [r for r in rows if r[0] == s["emp_ids"]["e08"] and r[2] == "WORK"]
+    assert hugo and all(r[3] == noite for r in hugo)
+    # turno da noite termina no dia seguinte, no horário de Brasília (UTC-3)
+    r = hugo[0]
+    assert (r[5] - r[4]).total_seconds() == 8 * 3600
+    assert r[4].utcoffset() is not None
+    assert r[4].astimezone(__import__("zoneinfo").ZoneInfo("America/Sao_Paulo")).hour == 22
+    assert r[5].astimezone(__import__("zoneinfo").ZoneInfo("America/Sao_Paulo")).date() > r[1]
+    # sem turno em dia que não é de trabalho
+    assert all(x[3] is None and x[4] is None for x in rows if x[2] != "WORK")
+    assert fiscal

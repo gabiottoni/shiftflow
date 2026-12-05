@@ -22,6 +22,7 @@ from datetime import date, timedelta
 from ortools.sat.python import cp_model
 
 from .models import (
+    Shift,
     Assignment,
     DayType,
     Employee,
@@ -32,6 +33,11 @@ from .models import (
     SolveStatus,
 )
 from .rules import (
+    allowed_shifts,
+    day_minutes,
+    gap_minutes,
+    history_shift_index,
+    shifts_by_id,
     forced_day,
     absence_type_on,
     coverage_bounds,
@@ -44,7 +50,7 @@ from .rules import (
 )
 from .validator import validate
 
-ALGORITHM_VERSION = "shiftflow-folgas/0.1.0"
+ALGORITHM_VERSION = "shiftflow-folgas/0.2.0"
 SLACK_PENALTY = 1_000_000
 
 
@@ -58,17 +64,32 @@ class _Model:
         self.m = cp_model.CpModel()
         self.hist = history_index(inp)
         self.x: dict[tuple[str, date], cp_model.IntVar] = {}
+        # y[(e, d, turno)] = 1 se a pessoa trabalha naquele turno no dia
+        self.y: dict[tuple[str, date, str], cp_model.IntVar] = {}
         self.cost: list = []
         self.slacks: list[tuple[str, date, str, cp_model.IntVar]] = []
         self.relax = relax_coverage
         self.days = inp.period_days()
+        self.shifts = shifts_by_id(inp)
+        self.hist_shift = history_shift_index(inp)
+        self.allowed = {e.id: allowed_shifts(inp, e) for e in inp.employees}
 
         for e in inp.employees:
             for d in self.days:
                 if fixed_state(inp, e, d) is None:
-                    self.x[(e.id, d)] = self.m.NewBoolVar(f"w_{e.id}_{d.isoformat()}")
+                    x = self.m.NewBoolVar(f"w_{e.id}_{d.isoformat()}")
+                    self.x[(e.id, d)] = x
+                    opts = self.allowed[e.id]
+                    if opts:
+                        ys = []
+                        for sh in opts:
+                            y = self.m.NewBoolVar(f"y_{e.id}_{d.isoformat()}_{sh.id}")
+                            self.y[(e.id, d, sh.id)] = y
+                            ys.append(y)
+                        self.m.Add(sum(ys) == x)  # trabalha = exatamente um turno
 
         self._forced_days()
+        self._shift_rules()
         self._hard_rules()
         self._coverage()
         self._soft()
@@ -91,6 +112,27 @@ class _Model:
             return s
         return 1 if s == DayType.WORK else 0
 
+    def minutes(self, e: Employee, d: date):
+        """Minutos de jornada (com hora noturna reduzida) da pessoa no dia."""
+        s = self.state(e, d)
+        if isinstance(s, cp_model.IntVar):
+            if self.allowed[e.id]:
+                return sum(self.y[(e.id, d, sh.id)] * sh.effective_min for sh in self.allowed[e.id])
+            return s * e.daily_minutes
+        if s == DayType.WORK:
+            return day_minutes(e, self.shifts.get(self.hist_shift.get((e.id, d))))
+        return 0
+
+    def shift_terms(self, e: Employee, d: date) -> list[tuple[object, "Shift"]]:
+        """Pares (termo, turno) possíveis no dia: variáveis no período, constante 1 no histórico."""
+        if (e.id, d) in self.x:
+            return [(self.y[(e.id, d, sh.id)], sh) for sh in self.allowed[e.id]]
+        if d < self.inp.period_start and self.hist.get((e.id, d)) == DayType.WORK:
+            sh = self.shifts.get(self.hist_shift.get((e.id, d)))
+            if sh:
+                return [(1, sh)]
+        return []
+
     # ---- restrições obrigatórias ----------------------------------------------
     def _forced_days(self) -> None:
         """Folga fixa e dias sem folga cadastrados pelo RH."""
@@ -104,6 +146,47 @@ class _Model:
                     self.m.Add(v == 1)
                 elif kind == "REST":
                     self.m.Add(v == 0)
+
+    def _shift_rules(self) -> None:
+        """Jornada diária por turno, 11h entre jornadas e 11h+24h em volta da folga."""
+        inp, m = self.inp, self.m
+        if not inp.shifts:
+            return
+        for e in inp.employees:
+            for d in self.days:
+                # turno acima do limite diário não pode ser usado
+                r = resolve(inp, RuleType.MAX_DAILY_HOURS, d, e)
+                if r and (e.id, d) in self.x:
+                    for sh in self.allowed[e.id]:
+                        if sh.effective_min > round(r.params["hours"] * 60):
+                            m.Add(self.y[(e.id, d, sh.id)] == 0)
+
+                r = resolve(inp, RuleType.MIN_REST_BETWEEN_SHIFTS, d, e)
+                if not r:
+                    continue
+                need = round(r.params["hours"] * 60)
+                prev_d, prev2_d = d - timedelta(days=1), d - timedelta(days=2)
+                nxt = self.shift_terms(e, d)
+                # dia anterior x dia atual
+                for pt, ps in self.shift_terms(e, prev_d):
+                    for nt, ns in nxt:
+                        if gap_minutes(ps, ns, 1) < need:
+                            self._at_most_one(pt, nt)
+                # dois dias antes x dia atual, com folga no meio: 24h + interjornada
+                mid = self.state(e, prev_d)
+                if isinstance(mid, cp_model.IntVar) or mid == DayType.REST:
+                    for pt, ps in self.shift_terms(e, prev2_d):
+                        for nt, ns in nxt:
+                            if gap_minutes(ps, ns, 2) < need + 1440:
+                                if isinstance(mid, cp_model.IntVar):
+                                    m.Add(_as_expr(pt) + _as_expr(nt) - mid <= 1)
+                                else:
+                                    self._at_most_one(pt, nt)
+
+    def _at_most_one(self, a, b) -> None:
+        if isinstance(a, int) and isinstance(b, int):
+            return
+        self.m.Add(_as_expr(a) + _as_expr(b) <= 1)
 
     def _hard_rules(self) -> None:
         inp, m = self.inp, self.m
@@ -119,6 +202,7 @@ class _Model:
                 fixed_rest = sum(1 for s in consts if s == DayType.REST)
                 fixed_work = sum(1 for s in consts if s == DayType.WORK)
                 work_expr = sum(vars_) + fixed_work
+                minutes_expr = sum(self.minutes(e, d) for d in week)
 
                 if not vars_:
                     continue  # semana sem decisão a tomar; o validador confere dados fixos
@@ -131,7 +215,7 @@ class _Model:
 
                 max_h, _ = strictest(inp, RuleType.MAX_WEEKLY_HOURS, week, e)
                 if max_h is not None:
-                    m.Add(work_expr * e.daily_minutes <= round(max_h * 60))
+                    m.Add(minutes_expr <= round(max_h * 60))
 
                 # meta contratual (soft) só em semanas totalmente conhecidas
                 if unknown == 0 and required is not None:
@@ -194,11 +278,38 @@ class _Model:
                         self.slacks.append((pos, d, "over", s))
                     else:
                         m.Add(total <= hi)
+            # cobertura por turno
+            for pos in positions:
+                for sh in inp.shifts:
+                    lo, hi = coverage_bounds(inp, pos, d, sh.id)
+                    if lo == 0 and hi is None:
+                        continue
+                    staff = [self.y[(e.id, d, sh.id)] for e in inp.employees
+                             if e.position_id == pos and (e.id, d, sh.id) in self.y]
+                    total = sum(staff) if staff else 0
+                    tag = f"{pos}|{sh.id}"
+                    if lo > 0:
+                        if self.relax:
+                            s_ = m.NewIntVar(0, lo, f"under_{pos}_{sh.id}_{d.isoformat()}")
+                            m.Add(total + s_ >= lo)
+                            self.cost.append(SLACK_PENALTY * s_)
+                            self.slacks.append((tag, d, "under", s_))
+                        else:
+                            m.Add(total >= lo)
+                    if hi is not None:
+                        if self.relax:
+                            s_ = m.NewIntVar(0, max(len(staff), 1), f"over_{pos}_{sh.id}_{d.isoformat()}")
+                            m.Add(total - s_ <= hi)
+                            self.cost.append(SLACK_PENALTY * s_)
+                            self.slacks.append((tag, d, "over", s_))
+                        else:
+                            m.Add(total <= hi)
 
     # ---- preferências ---------------------------------------------------------
     def _soft(self) -> None:
         inp, m, w = self.inp, self.m, self.inp.weights
         baseline = {(b.employee_id, b.date): b.type for b in inp.baseline}
+        baseline_shift = {(b.employee_id, b.date): b.shift_id for b in inp.baseline if b.shift_id}
 
         for e in inp.employees:
             p = e.preferences
@@ -209,9 +320,26 @@ class _Model:
                 if d.weekday() in p.rest_weekdays or d in p.rest_dates:
                     self.cost.append(p.weight * v)
                 b = baseline.get((e.id, d))
-                if b in (DayType.WORK, DayType.REST):
+                bs = baseline_shift.get((e.id, d))
+                if b == DayType.WORK and bs and (e.id, d, bs) in self.y:
+                    self.cost.append(w.stability * (1 - self.y[(e.id, d, bs)]))
+                elif b in (DayType.WORK, DayType.REST):
                     # penaliza diferença em relação à escala de referência
                     self.cost.append(w.stability * (1 - v if b == DayType.WORK else v))
+
+            # evitar troca de turno de um dia para o outro
+            opts = self.allowed[e.id]
+            if w.shift_change and len(opts) > 1:
+                for d in self.days[:-1]:
+                    d1 = d + timedelta(days=1)
+                    if (e.id, d) not in self.x or (e.id, d1) not in self.x:
+                        continue
+                    ch = m.NewBoolVar(f"chg_{e.id}_{d.isoformat()}")
+                    for a in opts:
+                        for b2 in opts:
+                            if a.id != b2.id:
+                                m.Add(ch >= self.y[(e.id, d, a.id)] + self.y[(e.id, d1, b2.id)] - 1)
+                    self.cost.append(w.shift_change * ch)
 
             # folgas emendadas (dias seguidos) ganham bônus
             if w.paired_rest:
@@ -247,6 +375,29 @@ class _Model:
                     m.AddMinEquality(lo, counts)
                     self.cost.append(w.sunday_balance * (hi - lo))
 
+        # noites divididas de forma justa entre quem faz rodízio com turno noturno
+        nights = [sh for sh in inp.shifts if sh.is_night]
+        if nights and w.night_balance:
+            by_pos = {}
+            for e in inp.employees:
+                opts = self.allowed[e.id]
+                if len(opts) > 1 and any(sh.is_night for sh in opts):
+                    by_pos.setdefault(e.position_id, []).append(e)
+            for pos, emps in by_pos.items():
+                if len(emps) < 2:
+                    continue
+                counts = []
+                for e in emps:
+                    terms = [self.y[(e.id, d, sh.id)] for d in self.days for sh in nights if (e.id, d, sh.id) in self.y]
+                    c = m.NewIntVar(0, len(self.days), f"night_{e.id}")
+                    m.Add(c == sum(terms))
+                    counts.append(c)
+                hi = m.NewIntVar(0, len(self.days), f"nmax_{pos}")
+                lo = m.NewIntVar(0, len(self.days), f"nmin_{pos}")
+                m.AddMaxEquality(hi, counts)
+                m.AddMinEquality(lo, counts)
+                self.cost.append(w.night_balance * (hi - lo))
+
     # ---- execução -------------------------------------------------------------
     def solve(self) -> tuple[int, cp_model.CpSolver]:
         solver = cp_model.CpSolver()
@@ -263,7 +414,10 @@ class _Model:
                 v = self.x.get((e.id, d))
                 if v is not None:
                     t = DayType.WORK if solver.Value(v) else DayType.REST
-                    out.append(Assignment(employee_id=e.id, date=d, type=t))
+                    sid = None
+                    if t == DayType.WORK:
+                        sid = next((sh.id for sh in self.allowed[e.id] if solver.Value(self.y[(e.id, d, sh.id)])), None)
+                    out.append(Assignment(employee_id=e.id, date=d, type=t, shift_id=sid))
                 else:
                     t = fixed_state(self.inp, e, d)
                     out.append(Assignment(employee_id=e.id, date=d, type=t,
@@ -276,8 +430,23 @@ def precheck(inp: ScheduleInput) -> list[Issue]:
     issues: list[Issue] = []
     for e in inp.employees:
         sample = inp.period_start
+        opts = allowed_shifts(inp, e)
         r = resolve(inp, RuleType.MAX_DAILY_HOURS, sample, e)
-        if r and e.daily_hours > r.params["hours"] + 1e-9:
+        if r and opts:
+            limit = round(r.params["hours"] * 60)
+            too_long = [sh for sh in opts if sh.effective_min > limit]
+            if too_long and len(too_long) == len(opts):
+                issues.append(Issue(code="SHIFT_TOO_LONG", severity="ERROR",
+                                    message=f"{e.name}: nenhum turno permitido cabe no limite de {r.params['hours']:g}h/dia "
+                                            f"(contando a hora noturna reduzida): "
+                                            f"{', '.join(sh.label() for sh in too_long)}.",
+                                    employee_id=e.id, rule_version_id=r.id))
+            elif too_long:
+                issues.append(Issue(code="SHIFT_TOO_LONG", severity="WARNING",
+                                    message=f"{e.name}: o(s) turno(s) {', '.join(sh.name for sh in too_long)} passam de "
+                                            f"{r.params['hours']:g}h/dia e não serão usados.",
+                                    employee_id=e.id, rule_version_id=r.id))
+        elif r and e.daily_hours > r.params["hours"] + 1e-9:
             issues.append(Issue(code="CONTRACT_DAILY_HOURS", severity="ERROR",
                                 message=f"{e.name}: contrato de {e.daily_hours:g}h/dia acima do limite "
                                         f"de {r.params['hours']:g}h. Revise o contrato ou cadastre a "
@@ -290,7 +459,7 @@ def precheck(inp: ScheduleInput) -> list[Issue]:
                                         f"incompatível com {r.params['days']} folgas semanais.",
                                 employee_id=e.id, rule_version_id=r.id))
         r = resolve(inp, RuleType.MAX_WEEKLY_HOURS, sample, e)
-        if r and e.work_days_per_week * e.daily_hours > r.params["hours"] + 1e-9:
+        if r and not opts and e.work_days_per_week * e.daily_hours > r.params["hours"] + 1e-9:
             issues.append(Issue(code="CONTRACT_WEEKLY_HOURS", severity="WARNING",
                                 message=f"{e.name}: {e.work_days_per_week} dias × {e.daily_hours:g}h = "
                                         f"{e.work_days_per_week * e.daily_hours:g}h/semana, acima do "
@@ -317,7 +486,8 @@ def precheck(inp: ScheduleInput) -> list[Issue]:
                                             f"{int(min_rest)} folgas na semana de {_fmt(week[0])}.",
                                     employee_id=e.id, dates=must_work, rule_version_id=r.id if r else None))
             max_h, r = strictest(inp, RuleType.MAX_WEEKLY_HOURS, week, e)
-            if max_h is not None and len(must_work) * e.daily_minutes > round(max_h * 60):
+            per_day = min((sh.effective_min for sh in allowed_shifts(inp, e)), default=e.daily_minutes)
+            if max_h is not None and len(must_work) * per_day > round(max_h * 60):
                 issues.append(Issue(code="NO_REST_HOURS", severity="ERROR",
                                     message=f"{e.name}: trabalhar em todos os dias sem folga passa de {max_h:g}h "
                                             f"na semana de {_fmt(week[0])}.",
@@ -334,6 +504,17 @@ def precheck(inp: ScheduleInput) -> list[Issue]:
                                     message=f"{pos} em {_fmt(d)}: só {avail} pessoa(s) disponível(is) "
                                             f"para mínimo de {lo}.",
                                     position_id=pos, dates=[d]))
+            for sh in inp.shifts:
+                lo, _ = coverage_bounds(inp, pos, d, sh.id)
+                if lo == 0:
+                    continue
+                avail = sum(1 for e in inp.employees if e.position_id == pos and fixed_state(inp, e, d) is None
+                            and any(a.id == sh.id for a in allowed_shifts(inp, e)))
+                if avail < lo:
+                    issues.append(Issue(code="COVERAGE_IMPOSSIBLE", severity="ERROR",
+                                        message=f"{pos} no turno {sh.name} em {_fmt(d)}: só {avail} pessoa(s) podem "
+                                                f"fazer esse turno, para mínimo de {lo}.",
+                                        position_id=pos, dates=[d]))
     return issues
 
 
@@ -376,13 +557,16 @@ def generate(inp: ScheduleInput) -> ScheduleResult:
         assignments: list[Assignment] = []
         if rstatus in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             assignments = relaxed.extract(rsolver)
-            for pos, d, kind, s in relaxed.slacks:
+            names = shifts_by_id(inp)
+            for tag, d, kind, s in relaxed.slacks:
                 v = rsolver.Value(s)
                 if v > 0:
-                    msg = (f"Faltam {v} pessoa(s) de {pos} em {_fmt(d)} para cumprir a cobertura mínima "
+                    pos, _, sid = tag.partition("|")
+                    where = f"{pos} no turno {names[sid].name}" if sid else pos
+                    msg = (f"Faltam {v} pessoa(s) de {where} em {_fmt(d)} para cumprir a cobertura mínima "
                            f"respeitando folgas e limites legais."
                            if kind == "under" else
-                           f"{pos} em {_fmt(d)}: {v} pessoa(s) acima do máximo não puderam ser evitadas.")
+                           f"{where} em {_fmt(d)}: {v} pessoa(s) acima do máximo não puderam ser evitadas.")
                     issues.append(Issue(code=f"COVERAGE_GAP_{kind.upper()}", severity="ERROR",
                                         message=msg, position_id=pos, dates=[d]))
         else:
@@ -398,6 +582,10 @@ def generate(inp: ScheduleInput) -> ScheduleResult:
     stats["total_seconds"] = round(time.perf_counter() - t0, 3)
     return ScheduleResult(status=st, publishable=False, algorithm_version=ALGORITHM_VERSION,
                           issues=issues, stats=stats)
+
+
+def _as_expr(t):
+    return t
 
 
 def _dedupe(issues: list[Issue]) -> list[Issue]:
