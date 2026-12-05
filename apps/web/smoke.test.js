@@ -29,8 +29,9 @@ function makeDb() {
     rest_day_rules: [{ id: "d1", establishment_id: E, kind: "NO_REST", weekdays: [5], job_position_id: "p1", employee_id: null }],
     holidays: [{ id: "h1", establishment_id: E, date: "2026-12-25", name: "Natal", closed: true }],
     shift_templates: [
-      { id: "s1", establishment_id: E, code: "manha", name: "Manhã", start_time: "06:00:00", end_time: "14:20:00", break_minutes: 60, active: true },
-      { id: "s2", establishment_id: E, code: "noite", name: "Noite", start_time: "22:00:00", end_time: "06:00:00", break_minutes: 60, active: true },
+      { id: "s1", establishment_id: E, code: "manha", abbr: "M", remote: false, name: "Manhã", start_time: "06:00:00", end_time: "14:20:00", break_minutes: 60, active: true },
+      { id: "s2", establishment_id: E, code: "noite", abbr: "N", remote: false, name: "Noite", start_time: "22:00:00", end_time: "06:00:00", break_minutes: 60, active: true },
+      { id: "s3", establishment_id: E, code: "home", abbr: "HO", remote: true, name: "Home office", start_time: "09:00:00", end_time: "18:00:00", break_minutes: 60, active: true },
     ],
     employee_allowed_shifts: [{ tenant_id: T, employee_id: "e1", shift_template_id: "s1" }],
   };
@@ -163,17 +164,47 @@ async function run(loggedIn, hash) {
   const covIns = t.mock.calls.filter((c) => c[0] === "insert" && c[1] === "coverage_requirements").pop();
   check("salva cobertura do turno da noite", covIns && covIns[2].some((r) => r.shift_template_id === "s2" && r.weekdays[0] === 5 && r.min_staff === 2));
   const fsh = t.w.document.getElementById("f-shift");
-  fsh.elements.name.value = "Tarde"; fsh.elements.start.value = "14:00"; fsh.elements.end.value = "22:20"; fsh.elements.brk.value = "60";
+  fsh.elements.abbr.value = "t1"; fsh.elements.name.value = "Tarde"; fsh.elements.start.value = "14:00"; fsh.elements.end.value = "22:20"; fsh.elements.brk.value = "60";
   fsh.dispatchEvent(new t.w.Event("input"));
   check("prévia do turno", t.w.document.getElementById("shint").textContent.includes("7h20 de trabalho"));
   fsh.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
   await new Promise((r) => setTimeout(r, 60));
   const shIns = t.mock.calls.find((c) => c[0] === "insert" && c[1] === "shift_templates");
-  check("cria turno", shIns && shIns[2].code === "tarde" && shIns[2].start_time === "14:00");
+  check("cria turno com sigla", shIns && shIns[2].code === "tarde" && shIns[2].abbr === "T1" && shIns[2].start_time === "14:00" && shIns[2].remote === false);
+  check("tabela mostra siglas e remoto", t.text().includes("HO") && t.text().includes("remoto"));
   check("sem erros JS (turnos)", !t.errors.length);
+
+  t = await run(true, "#funcoes");
+  t.w.document.querySelector('[data-sedit="s1"]').click();
+  const fe2 = t.w.document.getElementById("f-shift");
+  check("editar preenche o turno", fe2.elements.abbr.value === "M" && fe2.elements.start.value === "06:00" && fe2.elements.id.value === "s1");
+  fe2.elements.abbr.value = "M1"; fe2.elements.start.value = "09:00"; fe2.elements.end.value = "18:00";
+  fe2.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const upd = t.mock.calls.find((c) => c[0] === "update" && c[1] === "shift_templates");
+  check("salva edição do turno", upd && upd[2].abbr === "M1" && upd[2].start_time === "09:00");
+  t = await run(true, "#funcoes");
+  const fe3 = t.w.document.getElementById("f-shift");
+  fe3.elements.abbr.value = "HO"; fe3.elements.name.value = "Outro"; fe3.elements.start.value = "08:00"; fe3.elements.end.value = "12:00";
+  fe3.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  check("recusa sigla repetida", fe3.querySelector(".err").textContent.includes("HO"));
 
   t = await run(true, "#equipe");
   check("equipe mostra turno fixo", t.text().includes("Fixo: Manhã"));
+  const fj = t.w.document.getElementById("f-job");
+  check("jornada preenchida", fj.elements.hours.value === "8" && fj.elements.days.value === "5");
+  fj.elements.hours.value = "6"; fj.elements.rmin.value = "1"; fj.elements.rmax.value = "2";
+  fj.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  const cu = t.mock.calls.find((c) => c[0] === "update" && c[1] === "employment_contracts");
+  check("salva jornada reduzida e híbrido", cu && cu[2].daily_minutes === 360 && cu[2].remote_days_min === 1 && cu[2].remote_days_max === 2);
+  t = await run(true, "#equipe");
+  const fj2 = t.w.document.getElementById("f-job");
+  fj2.elements.rmin.value = "3"; fj2.elements.rmax.value = "1";
+  fj2.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  check("recusa mínimo remoto > máximo", fj2.querySelector(".err").textContent.includes("mínimo"));
   const fesh = t.w.document.getElementById("f-esh");
   fesh.querySelector('[name=sh][value="s1"]').checked = true; fesh.querySelector('[name=sh][value="s2"]').checked = true;
   fesh.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
@@ -184,6 +215,20 @@ async function run(loggedIn, hash) {
 
   t = await run(true, "#regras");
   check("regra de 11h na tela", t.text().includes("Descanso mínimo entre jornadas"));
+  const fr2 = t.w.document.getElementById("f-rule");
+  fr2.elements.type.value = "MAX_WEEKLY_HOURS"; fr2.elements.type.dispatchEvent(new t.w.Event("change"));
+  fr2.elements.value.value = "30"; fr2.elements.pos.value = "e:e1";
+  fr2.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  const ri = t.mock.calls.find((c) => c[0] === "insert" && c[1] === "rule_versions");
+  check("regra para uma pessoa", ri && ri[2].scope_employee_id === "e1" && ri[2].scope_job_position_id === null);
+  t = await run(true, "#regras");
+  t.w.document.getElementById("f-intern").dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 100));
+  const ii = t.mock.calls.find((c) => c[0] === "insert" && c[1] === "rule_versions");
+  check("atalho de estágio cria 6h/dia e 30h/semana", ii && ii[2].length === 2 && ii[2].every((r) => r.scope_employee_id === "e1") && ii[2].some((r) => r.params.hours === 30));
+  check("atalho aprova as duas", t.mock.calls.filter((c) => c[0] === "rpc" && c[1] === "approve_rule_version").length === 2);
+  t = await run(true, "#regras");
   check("regras: valor e vigência", t.text().includes("42h") && t.text().includes("16/12/2026"));
   check("regras: fundamento escapado", t.html().includes("EC 141 &lt;script&gt;"));
   check("regras: rascunho com aprovar", !!t.w.document.querySelector('[data-ap="r3"]'));

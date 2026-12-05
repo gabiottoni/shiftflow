@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from .models import Assignment, DayType, Employee, Issue, RuleType, ScheduleInput
 from .rules import (
     allowed_shifts,
+    week_fully_in_period,
     day_minutes,
     gap_minutes,
     history_shift_index,
@@ -167,10 +168,11 @@ def validate(inp: ScheduleInput, assignments: list[Assignment]) -> list[Issue]:
                                         position_id=pos, dates=[d]))
         for pos in positions:
             lo, hi = coverage_bounds(inp, pos, d)
-            n = sum(1 for e in inp.employees if e.position_id == pos and tl.is_work(e.id, d))
+            n = sum(1 for e in inp.employees if e.position_id == pos and tl.is_work(e.id, d)
+                    and not (tl.shift(e.id, d) is not None and tl.shift(e.id, d).remote))
             if n < lo:
                 issues.append(Issue(code="COVERAGE_BELOW_MIN", severity="ERROR",
-                                    message=f"Cobertura de {pos} em {_fmt(d)}: {n} de {lo} mínimo.",
+                                    message=f"Cobertura presencial de {pos} em {_fmt(d)}: {n} de {lo} mínimo.",
                                     position_id=pos, dates=[d]))
             if hi is not None and n > hi:
                 issues.append(Issue(code="COVERAGE_ABOVE_MAX", severity="ERROR",
@@ -334,6 +336,19 @@ def _check_shifts(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issu
         return []
     out: list[Issue] = []
     allowed = {sh.id for sh in allowed_shifts(inp, emp)}
+    for week in weeks_touching(inp):
+        remote_days = [d for d in week if inp.period_start <= d <= inp.period_end and tl.is_work(emp.id, d)
+                       and tl.shift(emp.id, d) is not None and tl.shift(emp.id, d).remote]
+        if emp.remote_days_max is not None and len(remote_days) > emp.remote_days_max:
+            out.append(Issue(code="REMOTE_DAYS_ABOVE_MAX", severity="ERROR",
+                             message=f"{emp.name}: {len(remote_days)} dia(s) remoto(s) na semana de {_fmt(week[0])}; "
+                                     f"máximo combinado {emp.remote_days_max}.",
+                             employee_id=emp.id, dates=remote_days))
+        if emp.remote_days_min and week_fully_in_period(inp, week) and len(remote_days) < emp.remote_days_min:
+            out.append(Issue(code="REMOTE_DAYS_BELOW_MIN", severity="WARNING",
+                             message=f"{emp.name}: {len(remote_days)} dia(s) remoto(s) na semana de {_fmt(week[0])}; "
+                                     f"o combinado é pelo menos {emp.remote_days_min}.",
+                             employee_id=emp.id, dates=week))
     for d in inp.period_days():
         if not tl.is_work(emp.id, d):
             continue
@@ -344,7 +359,8 @@ def _check_shifts(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issu
                              employee_id=emp.id, dates=[d]))
         elif sh.id not in allowed:
             out.append(Issue(code="SHIFT_NOT_ALLOWED", severity="ERROR",
-                             message=f"{emp.name}: turno {sh.name} em {_fmt(d)} não está entre os turnos dela.",
+                             message=f"{emp.name}: turno {sh.abbr or sh.name} em {_fmt(d)} não está entre os turnos "
+                                     f"dela ou passa da jornada do contrato.",
                              employee_id=emp.id, dates=[d]))
 
     for d in inp.period_days():

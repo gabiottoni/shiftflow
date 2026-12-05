@@ -34,6 +34,8 @@ from .models import (
 )
 from .rules import (
     allowed_shifts,
+    candidate_shifts,
+    week_fully_in_period,
     day_minutes,
     gap_minutes,
     history_shift_index,
@@ -50,7 +52,7 @@ from .rules import (
 )
 from .validator import validate
 
-ALGORITHM_VERSION = "shiftflow-folgas/0.2.0"
+ALGORITHM_VERSION = "shiftflow-folgas/0.3.0"
 SLACK_PENALTY = 1_000_000
 
 
@@ -80,6 +82,8 @@ class _Model:
                     x = self.m.NewBoolVar(f"w_{e.id}_{d.isoformat()}")
                     self.x[(e.id, d)] = x
                     opts = self.allowed[e.id]
+                    if inp.shifts and not opts:
+                        self.m.Add(x == 0)  # nenhum turno cabe na jornada dela: precheck explica
                     if opts:
                         ys = []
                         for sh in opts:
@@ -90,6 +94,7 @@ class _Model:
 
         self._forced_days()
         self._shift_rules()
+        self._remote_days()
         self._hard_rules()
         self._coverage()
         self._soft()
@@ -111,6 +116,12 @@ class _Model:
         if isinstance(s, cp_model.IntVar):
             return s
         return 1 if s == DayType.WORK else 0
+
+    def onsite(self, e: Employee, d: date):
+        """1 se a pessoa está na unidade (trabalhando em turno presencial)."""
+        if (e.id, d) in self.x and self.allowed[e.id]:
+            return sum(self.y[(e.id, d, sh.id)] for sh in self.allowed[e.id] if not sh.remote)
+        return self.work(e, d)
 
     def minutes(self, e: Employee, d: date):
         """Minutos de jornada (com hora noturna reduzida) da pessoa no dia."""
@@ -182,6 +193,22 @@ class _Model:
                                     m.Add(_as_expr(pt) + _as_expr(nt) - mid <= 1)
                                 else:
                                     self._at_most_one(pt, nt)
+
+    def _remote_days(self) -> None:
+        """Trabalho híbrido: máximo (obrigatório) e mínimo (desejável) de dias remotos por semana."""
+        inp, m = self.inp, self.m
+        for e in inp.employees:
+            remote = [sh for sh in self.allowed[e.id] if sh.remote]
+            if e.remote_days_max is None and e.remote_days_min is None:
+                continue
+            for week in weeks_touching(inp):
+                terms = [self.y[(e.id, d, sh.id)] for d in week for sh in remote if (e.id, d, sh.id) in self.y]
+                if e.remote_days_max is not None and terms:
+                    m.Add(sum(terms) <= e.remote_days_max)
+                if e.remote_days_min and week_fully_in_period(inp, week):
+                    short = m.NewIntVar(0, 7, f"rshort_{e.id}_{week[0].isoformat()}")
+                    m.Add(short >= e.remote_days_min - (sum(terms) if terms else 0))
+                    self.cost.append(inp.weights.remote_min_shortfall * short)
 
     def _at_most_one(self, a, b) -> None:
         if isinstance(a, int) and isinstance(b, int):
@@ -260,7 +287,7 @@ class _Model:
         for d in self.days:
             for pos in positions:
                 lo, hi = coverage_bounds(inp, pos, d)
-                staff = [self.work(e, d) for e in inp.employees if e.position_id == pos]
+                staff = [self.onsite(e, d) for e in inp.employees if e.position_id == pos]
                 total = sum(staff) if staff else 0
                 if lo > 0:
                     if self.relax:
@@ -431,6 +458,22 @@ def precheck(inp: ScheduleInput) -> list[Issue]:
     for e in inp.employees:
         sample = inp.period_start
         opts = allowed_shifts(inp, e)
+        cands = candidate_shifts(inp, e)
+        above = [sh for sh in cands if sh.work_min > e.daily_minutes]
+        if cands and not opts:
+            issues.append(Issue(code="SHIFT_ABOVE_CONTRACT", severity="ERROR",
+                                message=f"{e.name}: nenhum turno dela cabe na jornada do contrato "
+                                        f"({e.daily_hours:g}h/dia). Crie um turno menor ou ajuste o contrato.",
+                                employee_id=e.id))
+        elif above:
+            issues.append(Issue(code="SHIFT_ABOVE_CONTRACT", severity="INFO",
+                                message=f"{e.name}: turno(s) {', '.join(sh.abbr or sh.name for sh in above)} "
+                                        f"passam da jornada de {e.daily_hours:g}h do contrato e não serão usados para ela.",
+                                employee_id=e.id))
+        if (e.remote_days_min or e.remote_days_max) and not any(sh.remote for sh in opts):
+            issues.append(Issue(code="REMOTE_WITHOUT_SHIFT", severity="WARNING",
+                                message=f"{e.name}: tem dias remotos combinados, mas nenhum turno remoto liberado para ela.",
+                                employee_id=e.id))
         r = resolve(inp, RuleType.MAX_DAILY_HOURS, sample, e)
         if r and opts:
             limit = round(r.params["hours"] * 60)

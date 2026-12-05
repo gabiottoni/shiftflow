@@ -246,6 +246,7 @@ def test_shifts_end_to_end_with_real_times(conn, wconn):
     t, est = s["tenant"], s["est"]
     manha = conn.execute("""insert into public.shift_templates (tenant_id, establishment_id, code, name, start_time, end_time, break_minutes)
                             values (%s, %s, 'manha', 'Manhã', '06:00', '14:20', 60) returning id""", (t, est)).fetchone()[0]
+    conn.execute("update public.shift_templates set abbr = 'M1' where id = %s", (manha,))
     noite = conn.execute("""insert into public.shift_templates (tenant_id, establishment_id, code, name, start_time, end_time, break_minutes)
                             values (%s, %s, 'noite', 'Noite', '22:00', '06:00', 60) returning id""", (t, est)).fetchone()[0]
     conn.execute("""insert into public.rule_versions (tenant_id, rule_type, params, effective_from, status, approved_at)
@@ -263,6 +264,7 @@ def test_shifts_end_to_end_with_real_times(conn, wconn):
         "select status, solver_status, input_snapshot from public.schedule_generations where id = %s", (gen,)).fetchone()
     assert status == "DONE", conn.execute("select error_message from public.schedule_generations where id=%s", (gen,)).fetchone()
     assert len(snap["shifts"]) == 2 and snap["timezone"] == "America/Sao_Paulo"
+    assert {x["abbr"] for x in snap["shifts"]} == {"M1", "NOIT"}
     rows = conn.execute(
         """select employee_id, work_date, type, shift_template_id, starts_at, ends_at
            from public.schedule_assignments where generation_id = %s""", (gen,)).fetchall()

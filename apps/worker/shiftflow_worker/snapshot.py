@@ -41,14 +41,15 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
 
     # ---- turnos ativos da unidade (código estável como id no motor)
     cur.execute(
-        """select id, code, name, start_time, end_time, break_minutes from public.shift_templates
+        """select id, code, abbr, remote, name, start_time, end_time, break_minutes from public.shift_templates
            where tenant_id = %s and establishment_id = %s and active order by start_time""",
         (tenant, est),
     )
     shift_rows = cur.fetchall()
     shift_code = {r["id"]: r["code"] for r in shift_rows}
-    shifts = [{"id": r["code"], "name": r["name"], "start": r["start_time"].strftime("%H:%M"),
-               "end": r["end_time"].strftime("%H:%M"), "break_minutes": r["break_minutes"]} for r in shift_rows]
+    shifts = [{"id": r["code"], "abbr": r["abbr"], "remote": r["remote"], "name": r["name"],
+               "start": r["start_time"].strftime("%H:%M"), "end": r["end_time"].strftime("%H:%M"),
+               "break_minutes": r["break_minutes"]} for r in shift_rows]
 
     # ---- regras aprovadas (plataforma + tenant) que tocam o período ou o histórico
     cur.execute(
@@ -80,7 +81,7 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
     # ---- funcionários com contrato na unidade durante o período
     cur.execute(
         """select e.id, e.full_name, c.job_position_id, c.start_date, c.end_date,
-                  c.daily_minutes, c.work_days_per_week
+                  c.daily_minutes, c.work_days_per_week, c.remote_days_min, c.remote_days_max
            from public.employment_contracts c
            join public.employees e on e.tenant_id = c.tenant_id and e.id = c.employee_id
            where c.tenant_id = %s and c.establishment_id = %s and e.active
@@ -104,6 +105,8 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
             "absences": [],
             "preferences": {},
             "allowed_shifts": [],
+            "remote_days_min": r["remote_days_min"],
+            "remote_days_max": r["remote_days_max"],
         }
 
     if employees:

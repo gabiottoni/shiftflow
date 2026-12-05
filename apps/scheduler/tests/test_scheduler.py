@@ -578,3 +578,86 @@ def test_fewer_shift_changes_than_random():
 def test_unknown_shift_in_input_rejected():
     with pytest.raises(ValueError):
         make_input(shifts=SHIFTS, employees=[{"id": "e0", "name": "A", "position_id": "caixa", "allowed_shifts": ["xx"]}])
+
+
+# ---------------------------------------------------------------- jornada da pessoa, siglas e trabalho híbrido
+
+OFFICE = [
+    {"id": "m1", "abbr": "M1", "name": "Manhã 1", "start": "09:00", "end": "18:00", "break_minutes": 60},
+    {"id": "m2", "abbr": "M2", "name": "Manhã 2", "start": "10:00", "end": "19:00", "break_minutes": 60},
+    {"id": "r6", "abbr": "R6", "name": "Reduzido 6h", "start": "09:00", "end": "15:15", "break_minutes": 15},
+    {"id": "ho", "abbr": "HO", "name": "Home office", "start": "09:00", "end": "18:00", "break_minutes": 60, "remote": True},
+]
+
+
+def test_reduced_hours_contract_only_gets_short_shift():
+    inp = make_input(n_emps=4, rules=RULES_11H, shifts=OFFICE, coverage=[{"position_id": "caixa", "min": 1}])
+    inp.employees[0].daily_hours = 6  # mãe com jornada reduzida
+    res = generate(inp)
+    assert res.publishable
+    sg = shift_grid(res)
+    assert {sg[("e0", d)] for d in inp.period_days() if sg[("e0", d)]} == {"r6"}
+    assert any(i.code == "SHIFT_ABOVE_CONTRACT" for i in res.issues)
+
+
+def test_contract_with_no_fitting_shift_is_explained():
+    inp = make_input(n_emps=3, rules=RULES_11H, shifts=OFFICE[:2], coverage=[])
+    inp.employees[0].daily_hours = 6
+    res = generate(inp)
+    assert any(i.code == "SHIFT_ABOVE_CONTRACT" and i.severity == "ERROR" for i in res.issues)
+    assert all(a.type != DayType.WORK for a in res.assignments if a.employee_id == "e0")
+
+
+def test_intern_personal_weekly_limit_30h():
+    rules = RULES_11H + [
+        {"id": "est-d", "rule_type": "MAX_DAILY_HOURS", "params": {"hours": 6}, "effective_from": "2026-01-01", "scope": {"employee_id": "e0"}},
+        {"id": "est-w", "rule_type": "MAX_WEEKLY_HOURS", "params": {"hours": 30}, "effective_from": "2026-01-01", "scope": {"employee_id": "e0"}},
+    ]
+    inp = make_input(n_emps=4, rules=rules, shifts=OFFICE, coverage=[{"position_id": "caixa", "min": 1}])
+    inp.employees[0].daily_hours = 6
+    res = generate(inp)
+    assert res.publishable
+    sg = shift_grid(res)
+    from shiftflow_scheduler.models import Shift
+    S = {s["id"]: Shift(**s) for s in OFFICE}
+    week = inp.period_days()[:7]
+    assert sum(S[sg[("e0", d)]].effective_min for d in week if sg[("e0", d)]) <= 30 * 60
+
+
+def test_remote_does_not_count_for_onsite_coverage():
+    # 3 pessoas, todas poderiam ficar em casa, mas a loja precisa de 2 presenciais todo dia
+    inp = make_input(n_emps=4, rules=RULES_11H, shifts=[OFFICE[0], OFFICE[3]], coverage=[{"position_id": "caixa", "min": 2}])
+    res = generate(inp)
+    assert res.publishable
+    sg = shift_grid(res)
+    for d in inp.period_days():
+        assert sum(1 for e in inp.employees if sg[(e.id, d)] == "m1") >= 2
+
+
+def test_hybrid_min_and_max_remote_days():
+    inp = make_input(n_emps=4, rules=RULES_11H, shifts=[OFFICE[0], OFFICE[3]], coverage=[{"position_id": "caixa", "min": 1}])
+    inp.employees[0].remote_days_min = 2
+    inp.employees[0].remote_days_max = 2
+    inp.employees[1].remote_days_max = 0
+    res = generate(inp)
+    assert res.publishable
+    sg = shift_grid(res)
+    for w in range(2):
+        week = inp.period_days()[7 * w: 7 * w + 7]
+        assert sum(sg[("e0", d)] == "ho" for d in week) == 2
+        assert sum(sg[("e1", d)] == "ho" for d in week) == 0
+
+
+def test_validator_flags_too_many_remote_days():
+    inp = make_input(n_emps=3, rules=RULES_11H, shifts=[OFFICE[0], OFFICE[3]], coverage=[])
+    inp.employees[0].remote_days_max = 1
+    res = generate(inp)
+    edited = [Assignment(employee_id=a.employee_id, date=a.date, type=a.type,
+                         shift_id=("ho" if a.employee_id == "e0" and a.type == DayType.WORK else a.shift_id))
+              for a in res.assignments]
+    assert "REMOTE_DAYS_ABOVE_MAX" in {i.code for i in errors(validate(inp, edited))}
+
+
+def test_invalid_remote_range_rejected():
+    with pytest.raises(ValueError):
+        make_input(employees=[{"id": "e0", "name": "A", "position_id": "caixa", "remote_days_min": 3, "remote_days_max": 1}])

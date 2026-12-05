@@ -64,6 +64,16 @@
 - A validar com jurídico: prorrogação do horário noturno após as 5h, trabalhador rural
   (horário noturno diferente), 12x36 e turnos ininterruptos de revezamento (6h).
 
+## Flexibilidade do RH (05/12/2026)
+- Sigla livre por turno (1–4 letras/números, única por unidade), ex.: M1 9h–18h, M2 10h–19h.
+- Turno pode ser editado; escalas publicadas guardam os horários reais e não mudam.
+- A jornada do contrato (horas por dia) é o teto da pessoa: turnos maiores nunca são
+  usados para ela. Serve para jornada reduzida (mães, acordos) e estágio.
+- Regras por pessoa (escopo funcionário) pela tela, mais o atalho de estágio:
+  6h/dia e 30h/semana (Lei 11.788/2008, art. 10, II) — conferir o nível de ensino.
+- Trabalho híbrido: turno marcado como remoto não conta na cobertura presencial do dia;
+  por pessoa, mínimo (desejável) e máximo (obrigatório) de dias remotos por semana.
+
 ## Próximas regras (não feitas ainda)
 - Grupos/equipes fixos e dinâmicos.
 - Cobertura específica para feriados abertos (hoje vale a cobertura do dia da semana).

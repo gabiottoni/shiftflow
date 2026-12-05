@@ -64,6 +64,8 @@ class Shift(BaseModel):
     start: str        # "HH:MM"
     end: str          # "HH:MM"
     break_minutes: int = 0
+    abbr: str | None = None   # sigla escolhida pelo RH (ex.: "M1")
+    remote: bool = False      # trabalho remoto: não conta na cobertura presencial
 
     @model_validator(mode="after")
     def _check(self) -> "Shift":
@@ -111,7 +113,7 @@ class Shift(BaseModel):
         return self.night_min >= 60
 
     def label(self) -> str:
-        return f"{self.name} ({self.start}–{self.end})"
+        return f"{self.abbr or self.name} ({self.start}–{self.end})"
 
 
 class Absence(BaseModel):
@@ -148,6 +150,18 @@ class Employee(BaseModel):
     daily_hours: float = 8.0
     work_days_per_week: int = 5  # meta contratual de dias trabalhados por semana
     allowed_shifts: list[str] = Field(default_factory=list)  # vazio = qualquer turno da unidade
+    remote_days_min: int | None = None  # trabalho híbrido: dias remotos por semana
+    remote_days_max: int | None = None
+
+    @model_validator(mode="after")
+    def _check_remote(self) -> "Employee":
+        for v in (self.remote_days_min, self.remote_days_max):
+            if v is not None and not 0 <= v <= 7:
+                raise ValueError(f"{self.name}: dias remotos devem estar entre 0 e 7")
+        if (self.remote_days_min is not None and self.remote_days_max is not None
+                and self.remote_days_min > self.remote_days_max):
+            raise ValueError(f"{self.name}: mínimo de dias remotos maior que o máximo")
+        return self
     absences: list[Absence] = Field(default_factory=list)
     preferences: Preference = Field(default_factory=Preference)
 
@@ -262,6 +276,7 @@ class SoftWeights(BaseModel):
     paired_rest: int = 2              # bônus por folgas em dias seguidos
     stability: int = 20               # mudança em relação a uma escala de referência
     shift_change: int = 3             # trocar de turno de um dia para o outro
+    remote_min_shortfall: int = 30    # dias remotos abaixo do mínimo combinado
     night_balance: int = 4            # diferença de noites entre quem faz rodízio
     # preferência individual usa Preference.weight
 

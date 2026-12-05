@@ -166,14 +166,24 @@ def shifts_by_id(inp: ScheduleInput) -> dict[str, Shift]:
     return {s.id: s for s in inp.shifts}
 
 
-def allowed_shifts(inp: ScheduleInput, emp: Employee) -> list[Shift]:
-    """Turnos que a pessoa pode fazer. Sem turnos cadastrados, lista vazia."""
+def candidate_shifts(inp: ScheduleInput, emp: Employee) -> list[Shift]:
+    """Turnos marcados para a pessoa (ou todos), antes do filtro de jornada contratual."""
     if not inp.shifts:
         return []
     if emp.allowed_shifts:
         ids = set(emp.allowed_shifts)
         return [s for s in inp.shifts if s.id in ids]
     return list(inp.shifts)
+
+
+def allowed_shifts(inp: ScheduleInput, emp: Employee) -> list[Shift]:
+    """Turnos que a pessoa pode fazer: os marcados para ela que cabem na jornada do contrato
+    (ex.: contrato de 6h nunca recebe turno de 8h). Sem turnos cadastrados, lista vazia."""
+    return [s for s in candidate_shifts(inp, emp) if s.work_min <= emp.daily_minutes]
+
+
+def week_fully_in_period(inp: ScheduleInput, week: list[date]) -> bool:
+    return week[0] >= inp.period_start and week[-1] <= inp.period_end
 
 
 def gap_minutes(prev: Shift, nxt: Shift, days_between: int = 1) -> int:
