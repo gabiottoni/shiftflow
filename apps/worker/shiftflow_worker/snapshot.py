@@ -170,6 +170,29 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
     baseline = [{"employee_id": str(r["employee_id"]), "date": r["work_date"].isoformat(), "type": r["type"]}
                 for r in cur.fetchall()]
 
+    # ---- dias de folga (fixa / proibida) e feriados da unidade
+    cur.execute(
+        """select id, kind, weekdays, job_position_id, employee_id from public.rest_day_rules
+           where tenant_id = %s and establishment_id = %s""",
+        (tenant, est),
+    )
+    rest_day_rules = []
+    for r in cur.fetchall():
+        emp_id = str(r["employee_id"]) if r["employee_id"] else None
+        if emp_id and emp_id not in employees:
+            continue  # pessoa fora desta escala
+        rest_day_rules.append({
+            "id": str(r["id"]), "kind": r["kind"], "weekdays": list(r["weekdays"]),
+            "position_id": pos_code.get(r["job_position_id"]) if r["job_position_id"] else None,
+            "employee_id": emp_id,
+        })
+    cur.execute(
+        """select date, name, closed from public.holidays
+           where tenant_id = %s and establishment_id = %s and date between %s and %s""",
+        (tenant, est, start, end),
+    )
+    holidays = [{"date": r["date"].isoformat(), "name": r["name"], "closed": r["closed"]} for r in cur.fetchall()]
+
     snapshot = {
         "establishment_id": str(est),
         "period_start": start.isoformat(),
@@ -178,6 +201,8 @@ def build_snapshot(conn: Connection, period_id: str) -> dict[str, Any]:
         "employees": list(employees.values()),
         "coverage": coverage,
         "rules": rules,
+        "rest_day_rules": rest_day_rules,
+        "holidays": holidays,
         "history": history,
         "baseline": baseline,
     }

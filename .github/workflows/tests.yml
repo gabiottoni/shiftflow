@@ -1,6 +1,13 @@
 name: Testes
 on: [push, pull_request]
 jobs:
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm i --no-save jsdom@24 && node apps/web/smoke.test.js apps/web
   motor:
     runs-on: ubuntu-latest
     steps:
@@ -27,6 +34,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: ./supabase/tests/run_local.sh
       - run: psql -d shiftflow_test -f supabase/tests/20_attack_test.sql 2>&1 | tee ataque.log; ! grep -q "SIM!" ataque.log
+      - run: psql -d shiftflow_test -f supabase/tests/30_rules_test.sql 2>&1 | tee regras.log; ! grep -q "SIM!" regras.log
       - run: psql -d shiftflow_test -c "alter role shiftflow_worker with password 'workerpg'"
       - run: pip install -r apps/worker/requirements.txt
       - run: cd apps/worker && TEST_DATABASE_URL=postgresql://postgres:pg@localhost/shiftflow_test TEST_WORKER_DATABASE_URL=postgresql://shiftflow_worker:workerpg@localhost/shiftflow_test python -m pytest -q

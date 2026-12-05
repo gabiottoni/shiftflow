@@ -32,6 +32,7 @@ from .models import (
     SolveStatus,
 )
 from .rules import (
+    forced_day,
     absence_type_on,
     coverage_bounds,
     fixed_state,
@@ -67,6 +68,7 @@ class _Model:
                 if fixed_state(inp, e, d) is None:
                     self.x[(e.id, d)] = self.m.NewBoolVar(f"w_{e.id}_{d.isoformat()}")
 
+        self._forced_days()
         self._hard_rules()
         self._coverage()
         self._soft()
@@ -90,6 +92,19 @@ class _Model:
         return 1 if s == DayType.WORK else 0
 
     # ---- restrições obrigatórias ----------------------------------------------
+    def _forced_days(self) -> None:
+        """Folga fixa e dias sem folga cadastrados pelo RH."""
+        for e in self.inp.employees:
+            for d in self.days:
+                v = self.x.get((e.id, d))
+                if v is None:
+                    continue
+                kind, _ = forced_day(self.inp, e, d)
+                if kind == "WORK":
+                    self.m.Add(v == 1)
+                elif kind == "REST":
+                    self.m.Add(v == 0)
+
     def _hard_rules(self) -> None:
         inp, m = self.inp, self.m
         look = lookback_days(inp)
@@ -99,7 +114,7 @@ class _Model:
                 states = [self.state(e, d) for d in week]
                 vars_ = [s for s in states if isinstance(s, cp_model.IntVar)]
                 consts = [s for s in states if not isinstance(s, cp_model.IntVar)]
-                unavailable = sum(1 for s in consts if s in (DayType.ABSENCE, DayType.OFF_CONTRACT))
+                unavailable = sum(1 for s in consts if s in (DayType.ABSENCE, DayType.OFF_CONTRACT, DayType.HOLIDAY))
                 unknown = sum(1 for s in consts if s is None)
                 fixed_rest = sum(1 for s in consts if s == DayType.REST)
                 fixed_work = sum(1 for s in consts if s == DayType.WORK)
@@ -209,8 +224,9 @@ class _Model:
                     m.Add(pair <= 1 - b2)
                     self.cost.append(-w.paired_rest * pair)
 
-        # equilíbrio de domingos trabalhados dentro de cada função
-        sundays = [d for d in self.days if d.weekday() == 6]
+        # equilíbrio de domingos e feriados abertos trabalhados dentro de cada função
+        open_holidays = {h.date for h in inp.holidays if not h.closed}
+        sundays = [d for d in self.days if d.weekday() == 6 or d in open_holidays]
         if sundays and w.sunday_balance:
             by_pos: dict[str, list[Employee]] = {}
             for e in inp.employees:
@@ -280,6 +296,32 @@ def precheck(inp: ScheduleInput) -> list[Issue]:
                                         f"{e.work_days_per_week * e.daily_hours:g}h/semana, acima do "
                                         f"limite de {r.params['hours']:g}h. O motor vai reduzir dias.",
                                 employee_id=e.id, rule_version_id=r.id))
+
+    # folga fixa x dias sem folga, e excesso de dias sem folga na semana
+    for e in inp.employees:
+        conflicts = [d for d in inp.period_days() if forced_day(inp, e, d)[0] == "CONFLICT"]
+        if conflicts:
+            issues.append(Issue(code="REST_DAY_CONFLICT", severity="ERROR",
+                                message=f"{e.name}: há regra de folga fixa e de dia sem folga no mesmo dia da semana.",
+                                employee_id=e.id, dates=conflicts[:7]))
+        for week in weeks_touching(inp):
+            if week[0] < inp.period_start or week[-1] > inp.period_end:
+                continue
+            free = [d for d in week if fixed_state(inp, e, d) is None]
+            must_work = [d for d in free if forced_day(inp, e, d)[0] == "WORK"]
+            unavailable = 7 - len(free)
+            min_rest, r = strictest(inp, RuleType.MIN_REST_DAYS_PER_WEEK, week, e)
+            if min_rest is not None and len(must_work) > 7 - unavailable - min(int(min_rest), 7 - unavailable):
+                issues.append(Issue(code="NO_REST_TOO_MANY", severity="ERROR",
+                                    message=f"{e.name}: os dias marcados como “sem folga” não deixam espaço para "
+                                            f"{int(min_rest)} folgas na semana de {_fmt(week[0])}.",
+                                    employee_id=e.id, dates=must_work, rule_version_id=r.id if r else None))
+            max_h, r = strictest(inp, RuleType.MAX_WEEKLY_HOURS, week, e)
+            if max_h is not None and len(must_work) * e.daily_minutes > round(max_h * 60):
+                issues.append(Issue(code="NO_REST_HOURS", severity="ERROR",
+                                    message=f"{e.name}: trabalhar em todos os dias sem folga passa de {max_h:g}h "
+                                            f"na semana de {_fmt(week[0])}.",
+                                    employee_id=e.id, dates=must_work, rule_version_id=r.id if r else None))
 
     positions = {c.position_id for c in inp.coverage}
     for d in inp.period_days():

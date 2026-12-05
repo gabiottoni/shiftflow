@@ -122,7 +122,7 @@ async function route() {
 }
 
 function shell(active, html) {
-  const nav = [["escalas", "Escalas"], ["equipe", "Equipe"], ["funcoes", "Funções e cobertura"], ["regras", "Regras"]];
+  const nav = [["escalas", "Escalas"], ["equipe", "Equipe"], ["funcoes", "Funções e cobertura"], ["regras", "Regras e feriados"]];
   $app.innerHTML = `
   <header class="top"><div class="wrap">
     <div class="brand">Shift<b>Flow</b></div>
@@ -522,7 +522,7 @@ async function scheduleView(per, g) {
   const days = []; for (let d = per.start_date; d <= per.end_date; d = addDays(d, 1)) days.push(d);
   const A = {}; assigns.forEach((a) => (A[a.employee_id + a.work_date] = a.type));
   const emps = [...snap.employees].sort((a, b) => (a.position_id + a.name).localeCompare(b.position_id + b.name, "pt-BR"));
-  const sym = { WORK: ["", "T"], REST: ["F", "F"], ABSENCE: ["A", ""], OFF_CONTRACT: ["O", ""] };
+  const sym = { WORK: ["", "T"], REST: ["F", "F"], ABSENCE: ["A", ""], OFF_CONTRACT: ["O", ""], HOLIDAY: ["H", "H"] };
   let last = "", rows = "";
   emps.forEach((e) => {
     if (e.position_id !== last) { last = e.position_id; rows += `<tr class="grp"><td colspan="${days.length + 3}">${esc(posName[e.position_id] || e.position_id)}</td></tr>`; }
@@ -538,24 +538,181 @@ async function scheduleView(per, g) {
     : nErr ? `<div class="panel"><p class="err">${nErr} erro(s) encontrados pelo validador.</p></div>`
     : `<div class="panel"><b style="color:var(--teal)">✓ Escala sem erros:</b> folgas, horas, dias seguidos, domingos e cobertura conferidos.</div>`;
   return `${verdict}
-    <div class="legend"><span><i style="background:var(--work)"></i>Trabalho</span><span><i style="background:var(--teal)"></i>Folga</span><span><i style="background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)"></i>Ausência</span><span><i style="border:1px dashed var(--line)"></i>Fora do contrato</span></div>
+    <div class="legend"><span><i style="background:var(--work)"></i>Trabalho</span><span><i style="background:var(--teal)"></i>Folga</span><span><i style="background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)"></i>Ausência</span><span><i style="border:1px dashed var(--line)"></i>Fora do contrato</span><span><i style="background:var(--band);outline:1px solid var(--line)"></i>Feriado (fechado)</span></div>
     <div class="scroll"><table class="grid"><thead><tr><th class="nm">Pessoa</th>${days.map((d) => `<th class="${wdOf(d) === 6 ? "sun" : ""}">${WD[wdOf(d)]}<br>${parse(d).getDate()}</th>`).join("")}<th>Folgas</th><th>Dom.</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="panel"><h3 style="margin-bottom:10px">Ocorrências</h3>${issues.length ? `<ul class="iss">${issues.map((i) => `<li><span class="tag ${i.severity}">${LBL[i.severity]}</span><span>${esc(i.message)}</span></li>`).join("")}</ul>` : `<p class="muted">Nenhuma.</p>`}</div>`;
 }
 
-// ---------------------------------------------------------------- regras
+// ---------------------------------------------------------------- regras, dias de folga e feriados
+const RULES = {
+  MIN_REST_DAYS_PER_WEEK: { label: "Folgas mínimas por semana", key: "days", fmt: (v) => `${v} dia(s)`, weaker: "lower", step: 1, min: 0, max: 7 },
+  MAX_WEEKLY_HOURS: { label: "Horas semanais máximas", key: "hours", fmt: (v) => `${String(v).replace(".", ",")}h`, weaker: "higher", step: 0.5, min: 1, max: 80 },
+  MAX_DAILY_HOURS: { label: "Jornada diária máxima", key: "hours", fmt: (v) => `${String(v).replace(".", ",")}h`, weaker: "higher", step: 0.25, min: 1, max: 24 },
+  MAX_CONSECUTIVE_WORK_DAYS: { label: "Máximo de dias seguidos de trabalho", key: "days", fmt: (v) => `${v} dias`, weaker: "higher", step: 1, min: 1, max: 13 },
+  SUNDAY_REST_FREQUENCY: { label: "Folga no domingo: no mínimo 1 a cada", key: "every_n_sundays", fmt: (v) => `${v} domingos`, weaker: "higher", step: 1, min: 1, max: 10 },
+};
+// espelha app.default_rule_value no banco
+const defaultRule = (type, date) => ({
+  MIN_REST_DAYS_PER_WEEK: date >= "2026-12-16" ? 2 : 1,
+  MAX_WEEKLY_HOURS: date >= "2027-12-16" ? 40 : date >= "2026-12-16" ? 42 : 44,
+  MAX_DAILY_HOURS: 8, MAX_CONSECUTIVE_WORK_DAYS: 6, SUNDAY_REST_FREQUENCY: 3,
+}[type]);
+const isWeaker = (type, v, date) => (RULES[type].weaker === "lower" ? v < defaultRule(type, date) : v > defaultRule(type, date));
+const NATIONAL_HOLIDAYS = [
+  ["2026-12-25", "Natal"], ["2027-01-01", "Confraternização Universal"], ["2027-03-26", "Paixão de Cristo"],
+  ["2027-04-21", "Tiradentes"], ["2027-05-01", "Dia do Trabalho"], ["2027-09-07", "Independência do Brasil"],
+  ["2027-10-12", "Nossa Senhora Aparecida"], ["2027-11-02", "Finados"], ["2027-11-15", "Proclamação da República"],
+  ["2027-11-20", "Dia Nacional de Zumbi e da Consciência Negra"], ["2027-12-25", "Natal"],
+];
+
 async function renderRules() {
-  const rules = await q(sb.from("rule_versions").select("rule_type,params,effective_from,effective_to,source_ref,status").eq("tenant_id", S.tenant.id).order("rule_type").order("effective_from"));
-  const L = { MIN_REST_DAYS_PER_WEEK: ["Folgas mínimas por semana", (p) => `${p.days} dia(s)`], MAX_WEEKLY_HOURS: ["Horas semanais máximas", (p) => `${p.hours}h`], MAX_DAILY_HOURS: ["Jornada diária máxima", (p) => `${p.hours}h`], MAX_CONSECUTIVE_WORK_DAYS: ["Dias seguidos de trabalho", (p) => `máx. ${p.days}`], SUNDAY_REST_FREQUENCY: ["Folga no domingo", (p) => `1 a cada ${p.every_n_sundays}`] };
+  const canApprove = ["owner", "hr_admin"].includes(S.role);
+  const [rules, pos, team, rdr, hol] = await Promise.all([
+    q(sb.from("rule_versions").select("id,rule_type,params,effective_from,effective_to,scope_job_position_id,source_ref,status,created_at").eq("tenant_id", S.tenant.id).neq("status", "RETIRED").order("rule_type").order("effective_from")),
+    getPositions(), getTeam(),
+    q(sb.from("rest_day_rules").select("id,kind,weekdays,job_position_id,employee_id").eq("establishment_id", S.est.id).order("created_at")),
+    q(sb.from("holidays").select("id,date,name,closed").eq("establishment_id", S.est.id).gte("date", addDays(today(), -31)).order("date")),
+  ]);
+  const posName = Object.fromEntries(pos.map((p) => [p.id, p.name]));
+  const empName = Object.fromEntries(team.map((e) => [e.id, e.full_name]));
+  const t = today();
+  // regra geral valendo hoje, por tipo
+  const current = {};
+  rules.filter((r) => r.status === "APPROVED" && !r.scope_job_position_id && r.effective_from <= t && (!r.effective_to || r.effective_to >= t))
+    .forEach((r) => { if (!current[r.rule_type] || r.effective_from > current[r.rule_type].effective_from) current[r.rule_type] = r; });
+  const ST = { APPROVED: ["Aprovada", "ok"], DRAFT: ["Rascunho", "wait"] };
+  const valOf = (r) => r.params[RULES[r.rule_type].key];
+  const posOpts = pos.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+  const chk = (name) => `<div class="chk">${WD.map((d, i) => `<label><input type="checkbox" name="${name}" value="${i}">${d}</label>`).join("")}</div>`;
+
   shell("regras", `
   <section class="band"><div class="wrap stack">
-    <h1>Regras aplicadas</h1>
-    <p class="muted">Estas são as regras que o motor respeita em toda escala. Elas mudam sozinhas na data de vigência, como a passagem para 42h e 2 folgas em 16/12/2026.</p>
-    <div class="panel"><b>Importante:</b> as regras padrão do piloto seguem a EC 141/2026 e o Decreto 13.173/2026, mas precisam ser revisadas pela assessoria jurídica da empresa, principalmente se houver convenção coletiva (CCT/ACT) do setor.</div>
+    <h1>Regras da escala</h1>
+    <p class="muted">Tudo o que o motor respeita ao montar as folgas: limites de jornada, dias em que a folga é fixa ou não pode acontecer, e feriados.</p>
+    <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))">
+      ${Object.entries(RULES).map(([k, d]) => `<div class="panel"><div class="small muted">${d.label}</div><div style="font-size:28px;font-weight:800">${current[k] ? esc(d.fmt(valOf(current[k]))) : "–"}</div>${current[k] && isWeaker(k, valOf(current[k]), t) ? `<span class="pill bad">exceção por norma coletiva</span>` : ""}</div>`).join("")}
+    </div>
   </div></section>
-  <section class="sec"><div class="wrap"><table class="list"><thead><tr><th>Regra</th><th>Valor</th><th>Vigência</th><th>Fonte</th></tr></thead><tbody>
-    ${rules.map((r) => `<tr><td data-l="Regra"><b>${L[r.rule_type][0]}</b></td><td data-l="Valor" class="num">${esc(L[r.rule_type][1](r.params))}</td><td data-l="Vigência" class="num">${r.effective_from <= "2000-01-01" ? "desde sempre" : "a partir de " + br(r.effective_from)}${r.effective_to ? " até " + br(r.effective_to) : ""}</td><td data-l="Fonte" class="small">${esc(r.source_ref || "")}</td></tr>`).join("")}
-  </tbody></table></div></section>`);
+
+  <section class="sec"><div class="wrap stack">
+    <h2>Limites de jornada</h2>
+    <p class="muted small">Para mudar um limite, crie uma nova versão com a data em que passa a valer. A versão anterior fica guardada no histórico. Valores menos protetivos que o padrão legal só podem ser aprovados com o fundamento, por exemplo a cláusula da convenção coletiva.</p>
+    <form id="f-rule" class="panel form">
+      <h3>Nova versão de regra</h3>
+      <div class="grid2">
+        <label>Regra<select name="type" id="rt">${Object.entries(RULES).map(([k, d]) => `<option value="${k}">${d.label}</option>`).join("")}</select></label>
+        <label>Valor<input name="value" id="rv" type="number" required></label>
+        <label>Vale a partir de<input name="from" type="date" value="${t}" required></label>
+        <label>Para<select name="pos"><option value="">Todas as funções</option>${posOpts}</select></label>
+      </div>
+      <label>Fundamento (lei, convenção ou acordo coletivo)<input name="src" id="rs" maxlength="500" placeholder="Ex.: CCT Comércio de SP 2026/2027, cláusula 14ª"></label>
+      <p class="small" id="rhint"></p>
+      ${canApprove ? `<label style="display:flex;gap:8px;align-items:center;font-weight:500"><input type="checkbox" name="now" checked style="min-height:auto"> Aprovar agora</label>` : `<p class="small muted">Você cria o rascunho; o dono da conta ou o administrador de RH aprova.</p>`}
+      <div class="row"><button class="btn pri" type="submit">Salvar</button><span class="err"></span></div>
+    </form>
+    <div class="scroll"><table class="list"><thead><tr><th>Regra</th><th>Valor</th><th>Para</th><th>Vigência</th><th>Situação</th><th>Fundamento</th><th></th></tr></thead><tbody>
+      ${rules.map((r) => `<tr><td data-l="Regra">${RULES[r.rule_type].label}</td><td data-l="Valor" class="num"><b>${esc(RULES[r.rule_type].fmt(valOf(r)))}</b></td>
+        <td data-l="Para">${r.scope_job_position_id ? esc(posName[r.scope_job_position_id] || "Função") : "Todas"}</td>
+        <td data-l="Vigência" class="num">${r.effective_from <= "2000-01-01" ? "desde sempre" : "a partir de " + br(r.effective_from)}${r.effective_to ? " até " + br(r.effective_to) : ""}</td>
+        <td data-l="Situação"><span class="pill ${(ST[r.status] || ["", ""])[1]}">${(ST[r.status] || ["–"])[0]}</span>${current[r.rule_type] && current[r.rule_type].id === r.id ? ` <span class="pill">valendo hoje</span>` : ""}</td>
+        <td data-l="Fundamento" class="small">${esc(r.source_ref || "")}</td>
+        <td>${canApprove && r.status === "DRAFT" ? `<button class="btn pri" data-ap="${r.id}">Aprovar</button> <button class="btn ghost" data-rt="${r.id}">Descartar</button>` : ""}${canApprove && r.status === "APPROVED" && r.scope_job_position_id ? `<button class="btn ghost" data-rt="${r.id}">Encerrar</button>` : ""}</td></tr>`).join("")}
+    </tbody></table></div>
+  </div></section>
+
+  <section class="sec" style="padding-top:0"><div class="wrap stack">
+    <h2>Dias de folga</h2>
+    <p class="muted small">Defina dias em que alguém <b>não pode folgar</b> (ex.: ninguém do caixa folga no sábado) ou tem <b>folga fixa</b> (ex.: a Ana sempre folga na segunda). A regra de uma pessoa vale mais que a da função dela. Diferente da preferência, aqui é obrigatório.</p>
+    ${rdr.length ? `<div class="scroll"><table class="list"><thead><tr><th>Para</th><th>Regra</th><th>Dias</th><th></th></tr></thead><tbody>
+      ${rdr.map((x) => `<tr><td data-l="Para"><b>${esc(x.employee_id ? empName[x.employee_id] || "Pessoa desligada" : posName[x.job_position_id] || "Função")}</b>${x.job_position_id ? ` <span class="small muted">(função inteira)</span>` : ""}</td>
+        <td data-l="Regra"><span class="pill ${x.kind === "FIXED_REST" ? "ok" : "bad"}">${x.kind === "FIXED_REST" ? "Folga fixa" : "Não pode folgar"}</span></td>
+        <td data-l="Dias">${x.weekdays.slice().sort().map((d) => WDL[d]).join(", ")}</td>
+        <td><button class="btn ghost" data-drd="${x.id}">Remover</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Nenhuma regra de dia de folga ainda.</div>`}
+    <form id="f-rdr" class="panel form">
+      <h3>Nova regra de dia de folga</h3>
+      <div class="grid2">
+        <label>Tipo<select name="kind"><option value="NO_REST">Não pode folgar</option><option value="FIXED_REST">Folga fixa</option></select></label>
+        <label>Para<select name="target" required>
+          ${pos.length ? `<optgroup label="Função inteira">${pos.map((p) => `<option value="p:${p.id}">${esc(p.name)}</option>`).join("")}</optgroup>` : ""}
+          ${team.length ? `<optgroup label="Pessoa">${team.map((e) => `<option value="e:${e.id}">${esc(e.full_name)}</option>`).join("")}</optgroup>` : ""}
+        </select></label>
+      </div>
+      <label>Dias da semana${chk("wd")}</label>
+      <div class="row"><button class="btn pri" type="submit" ${pos.length ? "" : "disabled"}>Adicionar</button><span class="err"></span></div>
+    </form>
+  </div></section>
+
+  <section class="sec" style="padding-top:0"><div class="wrap stack">
+    <h2>Feriados · ${esc(S.est.name)}</h2>
+    <p class="muted small">Com a unidade <b>fechada</b>, ninguém é escalado e o dia não conta como folga: as folgas da semana continuam garantidas. Com a unidade <b>aberta</b>, a escala segue normal e o sistema lista quem trabalhou, para a folga compensatória ou o pagamento em dobro.</p>
+    <div class="panel row" style="justify-content:space-between">
+      <span>Feriados nacionais de dez/2026 e 2027. Estaduais e municipais você adiciona abaixo.</span>
+      <span class="row"><select id="nat-closed" aria-label="Nos feriados nacionais a unidade"><option value="true">Unidade fecha</option><option value="false">Unidade abre</option></select><button class="btn" id="nat">Adicionar nacionais</button></span>
+    </div>
+    ${hol.length ? `<div class="scroll"><table class="list"><thead><tr><th>Data</th><th>Feriado</th><th>Unidade</th><th></th></tr></thead><tbody>
+      ${hol.map((h) => `<tr><td data-l="Data" class="num"><b>${br(h.date)}</b> <span class="small muted">${WD[wdOf(h.date)]}</span></td><td data-l="Feriado">${esc(h.name)}</td>
+        <td data-l="Unidade"><select data-hc="${h.id}" aria-label="Unidade em ${esc(h.name)}"><option value="true" ${h.closed ? "selected" : ""}>Fechada</option><option value="false" ${h.closed ? "" : "selected"}>Aberta</option></select></td>
+        <td><button class="btn ghost" data-dh="${h.id}">Remover</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Nenhum feriado cadastrado.</div>`}
+    <form id="f-hol" class="panel form">
+      <h3>Adicionar feriado</h3>
+      <div class="grid2">
+        <label>Data<input type="date" name="date" required></label>
+        <label>Nome<input name="name" required maxlength="80" placeholder="Ex.: Aniversário da cidade"></label>
+        <label>Unidade<select name="closed"><option value="true">Fechada</option><option value="false">Aberta</option></select></label>
+      </div>
+      <div class="row"><button class="btn pri" type="submit">Adicionar</button><span class="err"></span></div>
+    </form>
+  </div></section>`);
+
+  // dica ao vivo do formulário de regra
+  const rt = document.getElementById("rt"), rv = document.getElementById("rv"), hint = document.getElementById("rhint");
+  const fromI = document.querySelector("#f-rule [name=from]");
+  const syncHint = (resetValue) => {
+    const d = RULES[rt.value], def = defaultRule(rt.value, fromI.value || t);
+    Object.assign(rv, { step: d.step, min: d.min, max: d.max });
+    if (resetValue) rv.value = current[rt.value] ? valOf(current[rt.value]) : def;
+    const v = parseFloat(rv.value);
+    hint.innerHTML = isNaN(v) ? "" : isWeaker(rt.value, v, fromI.value || t)
+      ? `<span class="err">Menos protetivo que o padrão legal (${esc(d.fmt(def))}). Informe o fundamento: sem ele a regra não pode ser aprovada.</span>`
+      : `<span class="muted">Dentro do padrão legal (${esc(d.fmt(def))}).</span>`;
+  };
+  rt.onchange = () => syncHint(true); rv.oninput = () => syncHint(false); fromI.onchange = () => syncHint(false);
+  syncHint(true);
+
+  onSubmit("f-rule", async (fd) => {
+    const type = fd.get("type"), v = parseFloat(fd.get("value")), from = fd.get("from"), src = fd.get("src").trim();
+    if (isWeaker(type, v, from) && src.length < 10) throw new Error("Para um valor menos protetivo que o padrão, informe o fundamento (convenção ou acordo coletivo).");
+    const params = { [RULES[type].key]: RULES[type].step < 1 ? v : Math.round(v) };
+    const row = await q(sb.from("rule_versions").insert({ tenant_id: S.tenant.id, rule_type: type, params, effective_from: from, scope_job_position_id: fd.get("pos") || null, source_ref: src || null }).select("id").single());
+    if (canApprove && fd.get("now")) await q(sb.rpc("approve_rule_version", { p_rule_id: row.id }));
+    toast(canApprove && fd.get("now") ? "Regra aprovada. Vale nas próximas escalas geradas." : "Rascunho criado.");
+    renderRules();
+  });
+  onSubmit("f-rdr", async (fd) => {
+    const wds = fd.getAll("wd").map(Number);
+    if (!wds.length) throw new Error("Marque pelo menos um dia da semana.");
+    const [kind, id] = fd.get("target").split(":");
+    await q(sb.from("rest_day_rules").insert({ tenant_id: S.tenant.id, establishment_id: S.est.id, kind: fd.get("kind"), weekdays: wds, job_position_id: kind === "p" ? id : null, employee_id: kind === "e" ? id : null, created_by: S.session.user.id }));
+    toast("Regra de dia de folga adicionada."); renderRules();
+  });
+  onSubmit("f-hol", async (fd) => {
+    await q(sb.from("holidays").insert({ tenant_id: S.tenant.id, establishment_id: S.est.id, date: fd.get("date"), name: fd.get("name").trim(), closed: fd.get("closed") === "true" }));
+    toast("Feriado adicionado."); renderRules();
+  });
+  const act = (sel, fn) => $app.querySelectorAll(sel).forEach((b) => (b.onclick = async () => { busy(b, true); try { await fn(b); renderRules(); } catch (e) { toast(errMsg(e), true); busy(b, false); } }));
+  act("[data-ap]", (b) => q(sb.rpc("approve_rule_version", { p_rule_id: b.dataset.ap })).then(() => toast("Regra aprovada.")));
+  act("[data-rt]", (b) => q(sb.rpc("retire_rule_version", { p_rule_id: b.dataset.rt })));
+  act("[data-drd]", (b) => q(sb.from("rest_day_rules").delete().eq("id", b.dataset.drd)));
+  act("[data-dh]", (b) => q(sb.from("holidays").delete().eq("id", b.dataset.dh)));
+  act("#nat", () => {
+    const closed = document.getElementById("nat-closed").value === "true";
+    const rows = NATIONAL_HOLIDAYS.filter(([d]) => d >= t).map(([date, name]) => ({ tenant_id: S.tenant.id, establishment_id: S.est.id, date, name, closed }));
+    return q(sb.from("holidays").upsert(rows, { onConflict: "establishment_id,date", ignoreDuplicates: true })).then(() => toast("Feriados nacionais adicionados."));
+  });
+  $app.querySelectorAll("[data-hc]").forEach((s) => (s.onchange = async () => {
+    try { await q(sb.from("holidays").update({ closed: s.value === "true" }).eq("id", s.dataset.hc)); toast("Feriado atualizado."); }
+    catch (e) { toast(errMsg(e), true); }
+  }));
 }
 
 // ---------------------------------------------------------------- início

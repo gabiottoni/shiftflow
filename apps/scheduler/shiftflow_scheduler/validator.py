@@ -13,6 +13,7 @@ from datetime import date, timedelta
 
 from .models import Assignment, DayType, Employee, Issue, RuleType, ScheduleInput
 from .rules import (
+    forced_day,
     coverage_bounds,
     fixed_state,
     history_index,
@@ -87,12 +88,17 @@ def validate(inp: ScheduleInput, assignments: list[Assignment]) -> list[Issue]:
                                     message=f"{emp.name} tem ausência aprovada em {_fmt(d)} "
                                             f"mas está como {got.value}.",
                                     employee_id=emp.id, dates=[d]))
+            elif fixed == DayType.HOLIDAY and got != DayType.HOLIDAY:
+                issues.append(Issue(code="HOLIDAY_CONFLICT", severity="ERROR",
+                                    message=f"{emp.name}: {_fmt(d)} é feriado com a unidade fechada, "
+                                            f"mas está como {got.value}.",
+                                    employee_id=emp.id, dates=[d]))
             elif fixed == DayType.OFF_CONTRACT and got != DayType.OFF_CONTRACT:
                 issues.append(Issue(code="OFF_CONTRACT_CONFLICT", severity="ERROR",
                                     message=f"{emp.name} está fora da vigência do contrato em "
                                             f"{_fmt(d)} mas está como {got.value}.",
                                     employee_id=emp.id, dates=[d]))
-            elif fixed is None and got in (DayType.ABSENCE, DayType.OFF_CONTRACT):
+            elif fixed is None and got in (DayType.ABSENCE, DayType.OFF_CONTRACT, DayType.HOLIDAY):
                 issues.append(Issue(code="UNJUSTIFIED_ABSENCE", severity="ERROR",
                                     message=f"{emp.name} marcado como {got.value} em {_fmt(d)} "
                                             f"sem ausência ou fim de contrato cadastrado.",
@@ -106,6 +112,18 @@ def validate(inp: ScheduleInput, assignments: list[Assignment]) -> list[Issue]:
         issues += _check_sundays(inp, tl, emp)
         issues += _check_preferences(inp, tl, emp)
         issues += _check_history(inp, tl, emp)
+        issues += _check_forced_days(inp, tl, emp)
+
+    # 2b. Feriados com a unidade aberta: quem trabalha precisa de folga compensatória ou pagamento em dobro
+    for h in inp.holidays:
+        if h.closed or not (inp.period_start <= h.date <= inp.period_end):
+            continue
+        names = [e.name for e in inp.employees if tl.is_work(e.id, h.date)]
+        if names:
+            issues.append(Issue(code="WORK_ON_HOLIDAY", severity="INFO",
+                                message=f"{h.name} ({_fmt(h.date)}): {len(names)} pessoa(s) trabalham. Garanta folga "
+                                        f"compensatória ou pagamento em dobro, conforme a lei e a convenção.",
+                                dates=[h.date]))
 
     # 3. Cobertura -------------------------------------------------------------
     positions = sorted({e.position_id for e in inp.employees} | {c.position_id for c in inp.coverage})
@@ -151,7 +169,7 @@ def _check_weeks(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue
         work = sum(1 for s in states if s == DayType.WORK)
         rest = sum(1 for s in states if s == DayType.REST)
         unknown = sum(1 for s in states if s is None)
-        unavailable = sum(1 for s in states if s in (DayType.ABSENCE, DayType.OFF_CONTRACT))
+        unavailable = sum(1 for s in states if s in (DayType.ABSENCE, DayType.OFF_CONTRACT, DayType.HOLIDAY))
 
         min_rest, r = strictest(inp, RuleType.MIN_REST_DAYS_PER_WEEK, week, emp)
         if min_rest is not None:
@@ -249,3 +267,24 @@ def _check_history(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Iss
                   message=f"{emp.name}: sem histórico de {len(missing)} dia(s) antes do período; "
                           f"descanso entre períodos não pôde ser totalmente verificado.",
                   employee_id=emp.id, dates=[missing[0], missing[-1]])]
+
+
+def _check_forced_days(inp: ScheduleInput, tl: _Timeline, emp: Employee) -> list[Issue]:
+    worked_on_fixed, rested_on_blocked = [], []
+    for d in inp.period_days():
+        kind, _ = forced_day(inp, emp, d)
+        got = tl.get(emp.id, d)
+        if kind == "REST" and got == DayType.WORK:
+            worked_on_fixed.append(d)
+        elif kind == "WORK" and got == DayType.REST:
+            rested_on_blocked.append(d)
+    out = []
+    if worked_on_fixed:
+        out.append(Issue(code="FIXED_REST_DAY", severity="ERROR",
+                         message=f"{emp.name}: escalado para trabalhar em dia de folga fixa ({len(worked_on_fixed)} dia(s)).",
+                         employee_id=emp.id, dates=worked_on_fixed))
+    if rested_on_blocked:
+        out.append(Issue(code="NO_REST_DAY", severity="ERROR",
+                         message=f"{emp.name}: folga em dia marcado como “sem folga” ({len(rested_on_blocked)} dia(s)).",
+                         employee_id=emp.id, dates=rested_on_blocked))
+    return out

@@ -209,3 +209,33 @@ def test_worker_role_cannot_touch_people_data(wconn):
         wconn.execute("select * from public.audit_logs")
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         wconn.execute("delete from public.schedule_assignments")
+
+
+def test_rest_day_rules_and_holidays_reach_the_engine(conn, wconn):
+    s = seed(conn)
+    ana = s["emp_ids"]["e01"]
+    caixa = conn.execute("select id from public.job_positions where tenant_id = %s and code = 'caixa'",
+                         (s["tenant"],)).fetchone()[0]
+    bruno = s["emp_ids"]["e02"]
+    conn.execute("""insert into public.rest_day_rules (tenant_id, establishment_id, kind, weekdays, employee_id)
+                    values (%s, %s, 'FIXED_REST', '{0}', %s)""", (s["tenant"], s["est"], bruno))
+    conn.execute("""insert into public.holidays (tenant_id, establishment_id, date, name, closed)
+                    values (%s, %s, '2026-12-25', 'Natal', true), (%s, %s, '2027-01-01', 'Ano Novo', false)""",
+                 (s["tenant"], s["est"], s["tenant"], s["est"]))
+    as_user(conn, s["hr_user"])
+    gen = conn.execute("select public.request_generation(%s)", (s["period"],)).fetchone()[0]
+    reset(conn)
+    process_one(wconn, time_limit=20)
+
+    snap, status = conn.execute("select input_snapshot, solver_status from public.schedule_generations where id = %s",
+                                (gen,)).fetchone()
+    assert len(snap["holidays"]) == 2 and len(snap["rest_day_rules"]) == 1
+    assert status in ("OPTIMAL", "FEASIBLE")
+    natal = {r[0] for r in conn.execute(
+        "select type from public.schedule_assignments where generation_id = %s and work_date = '2026-12-25'", (gen,))}
+    assert natal == {"HOLIDAY"}
+    bruno_mondays = {r[0] for r in conn.execute(
+        """select type from public.schedule_assignments where generation_id = %s and employee_id = %s
+           and extract(isodow from work_date) = 1""", (gen, bruno))}
+    assert bruno_mondays == {"REST"}
+    assert ana and caixa

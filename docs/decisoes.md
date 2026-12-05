@@ -37,3 +37,22 @@
 - Montagem do `input_snapshot` a partir das tabelas.
 - Front-end PWA.
 - Feriados (`holidays`) e exceções de calendário.
+
+
+## Regras editáveis, dias de folga e feriados (05/12/2026)
+- O RH cria novas versões de regra pela tela (valor + data de início + função opcional).
+  Dono e administrador de RH aprovam. A versão mais recente já em vigor vale.
+- Valores menos protetivos que o padrão legal só são aprovados com **fundamento**
+  (ex.: cláusula da convenção coletiva). O sistema não bloqueia CCT/ACT legítima,
+  mas obriga a documentar. A tela mostra "exceção por norma coletiva".
+- Regras gerais aprovadas não são apagadas: troca-se por nova versão (histórico preservado).
+- Dias de folga obrigatórios: "não pode folgar" e "folga fixa", por função ou por pessoa.
+  A regra da pessoa vale mais que a da função. São restrições obrigatórias (hard).
+- Feriados por unidade: fechada = ninguém escalado e o dia não conta como folga;
+  aberta = escala normal, com aviso de quem trabalhou (compensação ou pagamento em dobro).
+  Feriados nacionais de dez/2026 e 2027 importáveis; estaduais e municipais manuais.
+
+## Próximas regras (não feitas ainda)
+- Turnos com horário (início/fim), interjornada de 11h e intervalos.
+- Grupos/equipes fixos e dinâmicos.
+- Cobertura específica para feriados abertos (hoje vale a cobertura do dia da semana).

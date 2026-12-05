@@ -21,6 +21,7 @@ class DayType(str, Enum):
     WORK = "WORK"          # dia de trabalho
     REST = "REST"          # folga
     ABSENCE = "ABSENCE"    # férias, afastamento, licença (não é folga)
+    HOLIDAY = "HOLIDAY"    # feriado com a unidade fechada (não é folga nem trabalho)
     OFF_CONTRACT = "OFF_CONTRACT"  # fora da vigência do contrato
 
 
@@ -109,6 +110,34 @@ class CoverageRequirement(BaseModel):
         return d.weekday() in self.weekdays or d in self.dates
 
 
+class Holiday(BaseModel):
+    date: date
+    name: str
+    closed: bool = True  # True = unidade fechada; False = abre normalmente
+
+
+class RestDayRule(BaseModel):
+    """Dias da semana em que a folga é obrigatória (FIXED_REST) ou proibida (NO_REST).
+
+    Vale para uma função inteira (position_id) ou para uma pessoa (employee_id).
+    A regra da pessoa tem prioridade sobre a da função.
+    """
+
+    id: str = ""
+    kind: Literal["NO_REST", "FIXED_REST"]
+    weekdays: list[int]
+    position_id: str | None = None
+    employee_id: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> "RestDayRule":
+        if not self.weekdays or any(d < 0 or d > 6 for d in self.weekdays):
+            raise ValueError("dias da semana devem estar entre 0 (segunda) e 6 (domingo)")
+        if bool(self.position_id) == bool(self.employee_id):
+            raise ValueError("a regra de dia de folga vale para uma função OU para uma pessoa")
+        return self
+
+
 class RuleScope(BaseModel):
     establishment_id: str | None = None
     position_id: str | None = None
@@ -168,6 +197,8 @@ class ScheduleInput(BaseModel):
     employees: list[Employee]
     coverage: list[CoverageRequirement] = Field(default_factory=list)
     rules: list[RuleVersion]
+    rest_day_rules: list[RestDayRule] = Field(default_factory=list)
+    holidays: list[Holiday] = Field(default_factory=list)
     history: list[HistoryDay] = Field(default_factory=list)
     baseline: list[HistoryDay] = Field(default_factory=list)  # escala anterior para estabilidade
     weights: SoftWeights = Field(default_factory=SoftWeights)

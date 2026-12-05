@@ -307,3 +307,102 @@ def test_history_inside_period_rejected():
 def test_result_is_json_serializable():
     res = generate(make_input())
     json.loads(res.model_dump_json())
+
+
+# ---------------------------------------------------------------- folga fixa e dias sem folga
+
+
+def test_fixed_rest_for_employee_is_always_rest():
+    inp = make_input(n_emps=5, rest_day_rules=[{"kind": "FIXED_REST", "weekdays": [0], "employee_id": "e1"}])
+    res = generate(inp)
+    assert res.publishable
+    g = grid(res)
+    assert all(g[("e1", d)] == DayType.REST for d in inp.period_days() if d.weekday() == 0)
+
+
+def test_no_rest_for_position_means_everyone_works():
+    inp = make_input(n_emps=5, coverage=[{"position_id": "caixa", "min": 1}],
+                     rest_day_rules=[{"kind": "NO_REST", "weekdays": [5], "position_id": "caixa"}])
+    res = generate(inp)
+    assert res.publishable
+    g = grid(res)
+    for d in inp.period_days():
+        if d.weekday() == 5:
+            assert all(g[(e.id, d)] == DayType.WORK for e in inp.employees)
+
+
+def test_employee_rule_overrides_position_rule():
+    rules = [{"kind": "NO_REST", "weekdays": [5], "position_id": "caixa"},
+             {"kind": "FIXED_REST", "weekdays": [5], "employee_id": "e2"}]
+    inp = make_input(n_emps=5, coverage=[{"position_id": "caixa", "min": 1}], rest_day_rules=rules)
+    res = generate(inp)
+    assert res.publishable
+    g = grid(res)
+    sat = [d for d in inp.period_days() if d.weekday() == 5]
+    assert all(g[("e2", d)] == DayType.REST for d in sat)
+    assert all(g[("e0", d)] == DayType.WORK for d in sat)
+
+
+def test_too_many_no_rest_days_is_explained():
+    inp = make_input(n_emps=3, coverage=[],
+                     rest_day_rules=[{"kind": "NO_REST", "weekdays": [0, 1, 2, 3, 4, 5], "employee_id": "e0"}])
+    res = generate(inp)
+    assert not res.publishable
+    assert any(i.code == "NO_REST_TOO_MANY" for i in res.issues)
+
+
+def test_conflicting_rules_for_same_person_are_explained():
+    rules = [{"kind": "NO_REST", "weekdays": [3], "employee_id": "e0"},
+             {"kind": "FIXED_REST", "weekdays": [3], "employee_id": "e0"}]
+    res = generate(make_input(n_emps=3, coverage=[], rest_day_rules=rules))
+    assert any(i.code == "REST_DAY_CONFLICT" for i in res.issues)
+
+
+def test_fixed_rest_vs_coverage_shows_gap():
+    # todos os caixas com folga fixa no sábado, mas a loja exige 2 no sábado
+    inp = make_input(n_emps=3, coverage=[{"position_id": "caixa", "min": 2, "weekdays": [5]}],
+                     rest_day_rules=[{"kind": "FIXED_REST", "weekdays": [5], "position_id": "caixa"}])
+    res = generate(inp)
+    assert res.status == SolveStatus.INFEASIBLE
+    assert any(i.code == "COVERAGE_GAP_UNDER" for i in res.issues)
+
+
+def test_validator_flags_manual_edit_against_fixed_rest():
+    inp = make_input(n_emps=3, coverage=[], rest_day_rules=[{"kind": "FIXED_REST", "weekdays": [0], "employee_id": "e0"}])
+    a = [Assignment(employee_id=x.employee_id, date=x.date,
+                    type=DayType.WORK if (x.employee_id == "e0" and x.date.weekday() == 0) else x.type)
+         for x in generate(inp).assignments]
+    assert "FIXED_REST_DAY" in {i.code for i in errors(validate(inp, a))}
+
+
+def test_rest_day_rule_needs_exactly_one_target():
+    with pytest.raises(ValueError):
+        make_input(rest_day_rules=[{"kind": "NO_REST", "weekdays": [1]}])
+
+
+# ---------------------------------------------------------------- feriados
+
+
+def test_closed_holiday_nobody_works_and_it_is_not_counted_as_rest():
+    inp = make_input(n_emps=4, coverage=[{"position_id": "caixa", "min": 2}],
+                     holidays=[{"date": "2027-02-03", "name": "Feriado municipal", "closed": True}])
+    res = generate(inp)
+    assert res.publishable
+    g = grid(res)
+    assert all(g[(e.id, date(2027, 2, 3))] == DayType.HOLIDAY for e in inp.employees)
+    week = inp.period_days()[:7]
+    for e in inp.employees:  # as 2 folgas continuam garantidas fora do feriado
+        assert sum(g[(e.id, d)] == DayType.REST for d in week) >= 2
+
+
+def test_open_holiday_is_flagged_for_compensation():
+    inp = make_input(n_emps=4, holidays=[{"date": "2027-02-03", "name": "Feriado X", "closed": False}])
+    res = generate(inp)
+    assert any(i.code == "WORK_ON_HOLIDAY" and i.severity == "INFO" for i in res.issues)
+
+
+def test_validator_flags_work_on_closed_holiday():
+    inp = make_input(n_emps=3, coverage=[], holidays=[{"date": "2027-02-03", "name": "F", "closed": True}])
+    a = [Assignment(employee_id=x.employee_id, date=x.date, type=DayType.WORK if x.date == date(2027, 2, 3) else x.type)
+         for x in generate(inp).assignments]
+    assert "HOLIDAY_CONFLICT" in {i.code for i in errors(validate(inp, a))}

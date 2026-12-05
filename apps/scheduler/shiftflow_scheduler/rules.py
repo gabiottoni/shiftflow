@@ -107,7 +107,14 @@ def fixed_state(inp: ScheduleInput, emp: Employee, d: date) -> DayType | None:
     for a in emp.absences:
         if a.start <= d <= a.end:
             return DayType.ABSENCE
+    for h in inp.holidays:
+        if h.closed and h.date == d:
+            return DayType.HOLIDAY
     return None
+
+
+def closed_on(inp: ScheduleInput, d: date) -> bool:
+    return any(h.closed and h.date == d for h in inp.holidays)
 
 
 def absence_type_on(emp: Employee, d: date) -> str | None:
@@ -124,6 +131,8 @@ def history_index(inp: ScheduleInput) -> dict[tuple[str, date], DayType]:
 def coverage_bounds(inp: ScheduleInput, position_id: str, d: date) -> tuple[int, int | None]:
     """Mínimo e máximo exigidos para uma função num dia (o mais restritivo)."""
     lo, hi = 0, None
+    if closed_on(inp, d):
+        return 0, None
     for c in inp.coverage:
         if c.position_id != position_id or not c.applies_to(d):
             continue
@@ -131,3 +140,20 @@ def coverage_bounds(inp: ScheduleInput, position_id: str, d: date) -> tuple[int,
         if c.max is not None:
             hi = c.max if hi is None else min(hi, c.max)
     return lo, hi
+
+
+def forced_day(inp: ScheduleInput, emp: Employee, d: date) -> tuple[str | None, str | None]:
+    """Retorna ("WORK" | "REST" | "CONFLICT" | None, id da regra).
+
+    Regras da pessoa têm prioridade sobre as da função.
+    """
+    wd = d.weekday()
+    own = [r for r in inp.rest_day_rules if r.employee_id == emp.id and wd in r.weekdays]
+    pos = [r for r in inp.rest_day_rules if r.position_id and r.position_id == emp.position_id and wd in r.weekdays]
+    chosen = own or pos
+    if not chosen:
+        return None, None
+    kinds = {r.kind for r in chosen}
+    if len(kinds) > 1:
+        return "CONFLICT", chosen[0].id
+    return ("WORK" if kinds == {"NO_REST"} else "REST"), chosen[0].id

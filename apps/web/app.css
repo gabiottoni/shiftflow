@@ -88,6 +88,7 @@ table.grid{border-collapse:separate;border-spacing:2px}
 .c.F{background:var(--teal);color:#fff}
 .c.A{background:repeating-linear-gradient(135deg,var(--claret) 0 3px,transparent 3px 7px)}
 .c.O{background:transparent;border:1px dashed var(--line)}
+.c.H{background:var(--band);color:var(--ink);outline:1px solid var(--line)}
 .c.sun{box-shadow:inset 0 -3px var(--claret)}
 .grid tr.grp td{font-size:13px;font-weight:600;color:var(--mute);padding-top:10px}
 .grid .tot{font-size:13px;text-align:right;padding-left:8px;font-variant-numeric:tabular-nums}

@@ -21,7 +21,13 @@ function makeDb() {
     schedule_publications: [],
     schedule_assignments: ["14","15","16","17","18","19","20"].map((d, i) => ({ employee_id: "e1", generation_id: "g1", work_date: `2026-12-${d}`, type: i > 4 ? "REST" : "WORK" })),
     validation_issues: [{ generation_id: "g1", code: "PREFERENCE_UNMET", severity: "WARNING", message: "Aviso <i>teste</i>" }],
-    rule_versions: [{ tenant_id: T, rule_type: "MAX_WEEKLY_HOURS", params: { hours: 42 }, effective_from: "2026-12-16", effective_to: "2027-12-15", source_ref: "EC 141", status: "APPROVED" }],
+    rule_versions: [
+      { id: "r1", tenant_id: T, rule_type: "MAX_WEEKLY_HOURS", params: { hours: 42 }, effective_from: "2026-12-16", effective_to: "2027-12-15", source_ref: "EC 141", status: "APPROVED", scope_job_position_id: null },
+      { id: "r2", tenant_id: T, rule_type: "MIN_REST_DAYS_PER_WEEK", params: { days: 2 }, effective_from: "2026-12-16", effective_to: null, source_ref: "EC 141 <script>", status: "APPROVED", scope_job_position_id: null },
+      { id: "r3", tenant_id: T, rule_type: "MAX_DAILY_HOURS", params: { hours: 9 }, effective_from: "2027-01-01", effective_to: null, source_ref: null, status: "DRAFT", scope_job_position_id: "p1" },
+    ],
+    rest_day_rules: [{ id: "d1", establishment_id: E, kind: "NO_REST", weekdays: [5], job_position_id: "p1", employee_id: null }],
+    holidays: [{ id: "h1", establishment_id: E, date: "2026-12-25", name: "Natal", closed: true }],
   };
   const calls = [];
   class Q {
@@ -138,7 +144,35 @@ async function run(loggedIn, hash) {
   check("sem erros JS (funções)", !t.errors.length);
 
   t = await run(true, "#regras");
-  check("regras", t.text().includes("42h") && t.text().includes("16/12/2026"));
+  check("regras: valor e vigência", t.text().includes("42h") && t.text().includes("16/12/2026"));
+  check("regras: fundamento escapado", t.html().includes("EC 141 &lt;script&gt;"));
+  check("regras: rascunho com aprovar", !!t.w.document.querySelector('[data-ap="r3"]'));
+  check("dias de folga listados", t.text().includes("Não pode folgar") && t.text().includes("Sábado"));
+  check("feriado listado", t.text().includes("Natal"));
+  // nova regra menos protetiva sem fundamento: deve recusar no próprio formulário
+  const fr = t.w.document.getElementById("f-rule");
+  fr.elements.type.value = "MIN_REST_DAYS_PER_WEEK"; fr.elements.type.dispatchEvent(new t.w.Event("change"));
+  fr.elements.value.value = "1"; fr.elements.from.value = "2027-01-01";
+  fr.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 50));
+  check("recusa regra fraca sem fundamento", fr.querySelector(".err").textContent.includes("fundamento") && !t.mock.calls.some((c) => c[0] === "insert" && c[1] === "rule_versions"));
+  fr.elements.src.value = "CCT Comércio 2026, cláusula 9";
+  fr.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  check("salva e aprova regra com fundamento", t.mock.calls.some((c) => c[0] === "insert" && c[1] === "rule_versions") && t.mock.calls.some((c) => c[0] === "rpc" && c[1] === "approve_rule_version"));
+  t = await run(true, "#regras");
+  const fd2 = t.w.document.getElementById("f-rdr");
+  fd2.elements.kind.value = "FIXED_REST"; fd2.elements.target.value = "e:e1";
+  fd2.querySelector('[name=wd][value="0"]').checked = true;
+  fd2.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  const ins2 = t.mock.calls.find((c) => c[0] === "insert" && c[1] === "rest_day_rules");
+  check("salva folga fixa da pessoa", ins2 && ins2[2].employee_id === "e1" && ins2[2].job_position_id === null && ins2[2].weekdays[0] === 0);
+  t.w.document.getElementById("nat").click();
+  await new Promise((r) => setTimeout(r, 80));
+  const up = t.mock.calls.find((c) => c[0] === "insert" && c[1] === "holidays");
+  check("importa feriados nacionais", up && up[2].length >= 10 && up[2].every((h) => h.closed === true));
+  check("sem erros JS (regras)", !t.errors.length);
 
   console.log(fails ? `${fails} falha(s)` : "TUDO OK");
   process.exit(fails ? 1 : 0);

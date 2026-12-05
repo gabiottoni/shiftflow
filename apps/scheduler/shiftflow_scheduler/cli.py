@@ -14,7 +14,7 @@ from pathlib import Path
 from .models import DayType, ScheduleInput
 from .solver import generate
 
-SYMBOL = {DayType.WORK: "T", DayType.REST: "F", DayType.ABSENCE: "A", DayType.OFF_CONTRACT: "-"}
+SYMBOL = {DayType.WORK: "T", DayType.REST: "F", DayType.ABSENCE: "A", DayType.OFF_CONTRACT: "-", DayType.HOLIDAY: "H"}
 WEEKDAY = "STQQSSD"  # seg..dom
 
 
