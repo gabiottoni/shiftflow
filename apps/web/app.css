@@ -31,7 +31,8 @@ button,input,select{font:inherit;color:inherit}
 .nav{display:flex;gap:4px;flex-wrap:wrap}
 .nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:8px;text-decoration:none;color:var(--ink);font-weight:500}
 .nav a[aria-current=page]{background:var(--ink);color:var(--bg)}
-.who{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--mute)}
+.who{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--mute);flex-wrap:wrap}
+.who select{font:inherit;font-size:14px;padding:6px 8px;border:1px solid var(--line,#ddd);border-radius:8px;background:#fff;color:inherit;max-width:220px}
 
 /* controles */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--ink);background:transparent;font-weight:600;cursor:pointer;text-decoration:none;color:var(--ink)}

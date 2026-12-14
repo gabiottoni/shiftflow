@@ -91,11 +91,16 @@ function kickWorker() {
 
 // ---------------------------------------------------------------- sessão e contexto
 async function loadContext() {
-  S.tenant = S.est = S.role = null;
+  S.tenant = S.est = S.role = null; S.companies = [];
   if (!S.session) return;
   const m = await q(sb.from("tenant_memberships").select("role, tenant_id, tenants(name)").eq("user_id", S.session.user.id));
   if (!m.length) return;
-  const mine = m.find((x) => HR_ROLES.includes(x.role)) || m[0];
+  // um login pode ter várias empresas; lembra a última escolhida neste aparelho
+  S.companies = m.map((x) => ({ id: x.tenant_id, name: x.tenants ? x.tenants.name : "", role: x.role }))
+    .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+  let saved = null;
+  try { saved = localStorage.getItem("sf.tenant." + S.session.user.id); } catch (e) { /* armazenamento indisponível */ }
+  const mine = m.find((x) => x.tenant_id === saved) || m.find((x) => HR_ROLES.includes(x.role)) || m[0];
   S.role = mine.role;
   S.tenant = { id: mine.tenant_id, name: mine.tenants ? mine.tenants.name : "" };
   const ests = await q(sb.from("establishments").select("id,name,timezone,week_start,sunday_policy").eq("tenant_id", S.tenant.id).order("created_at"));
@@ -108,7 +113,7 @@ async function route() {
   stopTimers();
   S.onAuthScreen = false;
   if (!S.session) return renderAuth();
-  if (!S.tenant) return renderOnboarding();
+  if (!S.tenant || location.hash === "#nova-empresa") return renderOnboarding();
   if (!HR_ROLES.includes(S.role)) return shell("", `<div class="empty">Seu acesso é de ${esc(S.role)}. O portal do funcionário chega em breve.</div>`);
   const h = location.hash.replace(/^#\/?/, "");
   try {
@@ -128,10 +133,21 @@ function shell(active, html) {
   <header class="top"><div class="wrap">
     <div class="brand">Shift<b>Flow</b></div>
     <nav class="nav" aria-label="Seções">${nav.map(([k, l]) => `<a href="#${k}" ${active === k ? 'aria-current="page"' : ""}>${l}</a>`).join("")}</nav>
-    <div class="who"><span>${esc(S.tenant.name)} · ${esc(S.est ? S.est.name : "")}</span><button class="btn ghost" id="logout">Sair</button></div>
+    <div class="who">${S.companies.length > 1
+      ? `<select id="sw-company" aria-label="Empresa">${S.companies.map((c) => `<option value="${esc(c.id)}" ${c.id === S.tenant.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`
+      : `<span>${esc(S.tenant.name)}</span>`}<span>· ${esc(S.est ? S.est.name : "")}</span>
+      <a class="btn ghost" href="#nova-empresa">+ Empresa</a><button class="btn ghost" id="logout">Sair</button></div>
   </div></header>
   <main>${html}</main>`;
   document.getElementById("logout").onclick = async () => { await sb.auth.signOut(); };
+  const sw = document.getElementById("sw-company");
+  if (sw) sw.onchange = () => switchCompany(sw.value, "escalas");
+}
+
+async function switchCompany(id, hash) {
+  try { localStorage.setItem("sf.tenant." + S.session.user.id, id); } catch (e) { /* armazenamento indisponível */ }
+  try { await loadContext(); } catch (e) { toast(errMsg(e), true); }
+  if (location.hash === "#" + hash) route(); else location.hash = hash;
 }
 
 // ---------------------------------------------------------------- login e cadastro
@@ -208,22 +224,21 @@ function renderOnboarding() {
   $app.innerHTML = `
   <div class="band"><div class="wrap"><div class="brand">Shift<b>Flow</b></div></div></div>
   <div class="wrap sec"><form id="f-onb" class="form panel" style="max-width:560px">
-    <h1>Cadastre sua empresa</h1>
-    <p class="muted">Leva um minuto. Você poderá cadastrar a equipe logo depois.</p>
+    <h1>${S.companies.length ? "Cadastrar outra empresa" : "Cadastre sua empresa"}</h1>
+    <p class="muted">${S.companies.length ? "A nova empresa fica separada das outras: equipe, regras e escalas próprias. Você troca de empresa no topo da tela." : "Leva um minuto. Você poderá cadastrar a equipe logo depois."}</p>
     <label>Nome da empresa<input name="company" required minlength="2" placeholder="Ex.: Mercado Bom Preço"></label>
     <label>Nome da unidade (loja, filial)<input name="est" required minlength="2" placeholder="Ex.: Loja Centro"></label>
     <label>Fuso horário<select name="tz">${zones.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
     <button class="btn pri" type="submit">Cadastrar e continuar</button>
     <p class="err"></p>
-    <button class="btn ghost" type="button" id="out">Sair</button>
+    ${S.companies.length ? `<a class="btn ghost" href="#escalas">Voltar</a>` : `<button class="btn ghost" type="button" id="out">Sair</button>`}
   </form></div>`;
-  document.getElementById("out").onclick = () => sb.auth.signOut();
+  const out = document.getElementById("out");
+  if (out) out.onclick = () => sb.auth.signOut();
   onSubmit("f-onb", async (fd) => {
-    await q(sb.rpc("create_company", { p_company_name: fd.get("company"), p_establishment_name: fd.get("est"), p_timezone: fd.get("tz") }));
-    await loadContext();
+    const id = await q(sb.rpc("create_company", { p_company_name: fd.get("company"), p_establishment_name: fd.get("est"), p_timezone: fd.get("tz") }));
     toast("Empresa cadastrada! Agora crie as funções da equipe.");
-    location.hash = "funcoes";
-    route();
+    await switchCompany(id, "funcoes");
   });
 }
 

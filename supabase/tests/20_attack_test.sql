@@ -6,7 +6,7 @@ do $$
 declare
   ua uuid := gen_random_uuid(); ub uuid := gen_random_uuid(); uan uuid := gen_random_uuid(); uemp uuid := gen_random_uuid();
   ta uuid; tb uuid; ea uuid; pa uuid; eb uuid; pb uuid; empa uuid; per uuid; gen uuid;
-  r text := ''; n int;
+  r text := ''; n int; i int;
 begin
   insert into auth.users (id) values (ua), (ub), (uan), (uemp);
 
@@ -49,7 +49,13 @@ begin
   begin perform public.request_generation(per); r:=r||' B_gera_A=SIM!'; exception when others then r:=r||' B_gera_A=bloqueado'; end;
   begin perform public.publish_generation(gen,null); r:=r||' B_publica_A=SIM!'; exception when others then r:=r||' B_publica_A=bloqueado'; end;
   begin insert into public.schedule_generations(tenant_id,period_id,number) values (tb,per,50); r:=r||' B_insere_ger=SIM!'; exception when others then r:=r||' B_insere_ger=bloqueado'; end;
-  begin perform public.create_company('X2','Y2'); r:=r||' B_2a_empresa=SIM!'; exception when others then r:=r||' B_2a_empresa=bloqueado'; end;
+  begin perform public.create_company(' empresa b ','Y2'); r:=r||' B_empresa_nome_repetido=SIM!'; exception when others then r:=r||' B_empresa_nome_repetido=bloqueado'; end;
+  -- segunda empresa do mesmo login é permitida e continua isolada da empresa A
+  perform public.create_company('Empresa B2','Loja B2');
+  select count(*) into n from public.tenants; r:=r||' B_ve_empresas='||n;
+  if n <> 2 then r:=r||' B_ve_empresas_errado=SIM!'; end if;
+  for i in 3..10 loop perform public.create_company('Empresa B'||i,'Loja'); end loop;
+  begin perform public.create_company('Empresa B11','Loja'); r:=r||' B_11a_empresa=SIM!'; exception when others then r:=r||' B_11a_empresa=bloqueado'; end;
   begin insert into public.rule_versions(tenant_id,rule_type,params,effective_from,status,approved_at) values (tb,'MAX_WEEKLY_HOURS','{"hours":99}','2026-01-01','APPROVED',now()); r:=r||' B_regra_aprovada_direto=SIM!'; exception when others then r:=r||' B_regra_aprovada_direto=bloqueado'; end;
   begin perform public.claim_next_generation(); r:=r||' B_usa_fila_worker=SIM!'; exception when others then r:=r||' B_usa_fila_worker=bloqueado'; end;
   begin truncate public.audit_logs; r:=r||' B_truncate=SIM!'; exception when others then r:=r||' B_truncate=bloqueado'; end;

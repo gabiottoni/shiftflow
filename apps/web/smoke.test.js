@@ -83,9 +83,10 @@ function makeDb() {
   };
 }
 
-async function run(loggedIn, hash) {
+async function run(loggedIn, hash, setup) {
   makeDb.loggedIn = loggedIn;
   const mock = makeDb();
+  if (setup) setup(mock.db);
   const html = fs.readFileSync(path.join(WEB, "index.html"), "utf8").replace(/<script src=[^>]+><\/script>/g, "");
   const dom = new JSDOM(html, { runScripts: "outside-only", url: "https://gabiottoni.github.io/shiftflow/" + (hash || "") });
   const w = dom.window;
@@ -351,6 +352,26 @@ async function run(loggedIn, hash) {
   const up = t.mock.calls.find((c) => c[0] === "insert" && c[1] === "holidays");
   check("importa feriados nacionais", up && up[2].length >= 10 && up[2].every((h) => h.closed === true));
   check("sem erros JS (regras)", !t.errors.length);
+
+  // várias empresas no mesmo login
+  t = await run(true, "#escalas", (db) => {
+    db.tenant_memberships.push({ role: "owner", tenant_id: "t2", user_id: "u1", tenants: { name: "Padaria Dois" } });
+    db.establishments.push({ id: "est2", tenant_id: "t2", name: "Loja Norte", timezone: "America/Sao_Paulo", week_start: 0, created_at: "2" });
+  });
+  const swc = t.w.document.getElementById("sw-company");
+  check("seletor de empresas aparece", swc && swc.options.length === 2);
+  swc.value = "t2"; swc.dispatchEvent(new t.w.Event("change"));
+  await new Promise((r) => setTimeout(r, 80));
+  check("troca de empresa", t.text().includes("Loja Norte") && t.w.document.getElementById("sw-company").value === "t2");
+  t.w.location.hash = "nova-empresa";
+  await new Promise((r) => setTimeout(r, 80));
+  check("cadastrar outra empresa", t.text().includes("Cadastrar outra empresa") && t.text().includes("Voltar"));
+  const fo = t.w.document.getElementById("f-onb");
+  fo.elements.company.value = "Mercado Três"; fo.elements.est.value = "Loja Sul";
+  fo.dispatchEvent(new t.w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 80));
+  check("rpc create_company chamada", t.mock.calls.some((c) => c[0] === "rpc" && c[1] === "create_company" && c[2].p_company_name === "Mercado Três"));
+  check("sem erros JS (empresas)", !t.errors.length);
 
   console.log(fails ? `${fails} falha(s)` : "TUDO OK");
   process.exit(fails ? 1 : 0);
