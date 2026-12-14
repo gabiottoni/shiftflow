@@ -106,6 +106,7 @@ function stopTimers() { clearInterval(pollTimer); clearInterval(kickTimer); poll
 
 async function route() {
   stopTimers();
+  S.onAuthScreen = false;
   if (!S.session) return renderAuth();
   if (!S.tenant) return renderOnboarding();
   if (!HR_ROLES.includes(S.role)) return shell("", `<div class="empty">Seu acesso é de ${esc(S.role)}. O portal do funcionário chega em breve.</div>`);
@@ -135,6 +136,7 @@ function shell(active, html) {
 
 // ---------------------------------------------------------------- login e cadastro
 function renderAuth(mode = "login", note = "") {
+  S.onAuthScreen = true;
   const mini = [0,0,1,1,0,0,0, 0,1,0,0,0,1,0, 1,0,0,0,0,0,1].map((f) => `<i class="${f ? "f" : ""}"></i>`).join("");
   $app.innerHTML = `
   <div class="auth">
@@ -1220,7 +1222,10 @@ window.addEventListener("hashchange", route);
     const prev = S.session;
     S.session = session;
     if (ev === "PASSWORD_RECOVERY") { renderNewPassword(); return; }
-    if ((ev === "SIGNED_IN" && !prev) || ev === "SIGNED_OUT") {
+    // entra no app sempre que há sessão e a tela de login está aberta (ex.: sessão antiga
+    // renovada depois de uma queda do servidor), ou quando o usuário muda/sai
+    const userChanged = (prev && prev.user && prev.user.id) !== (session && session.user && session.user.id);
+    if (ev === "SIGNED_OUT" || (session && (userChanged || S.onAuthScreen) && (ev === "SIGNED_IN" || ev === "TOKEN_REFRESHED"))) {
       setTimeout(async () => { try { await loadContext(); } catch (e) { toast(errMsg(e), true); } route(); }, 0);
     }
   });
